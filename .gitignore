@@ -1,0 +1,25 @@
+# DICOM Standard source XML (downloaded, (c) NEMA - never committed)
+dicom_standart/
+
+# Derived data: index, models, census, logs (rebuildable)
+.cache/
+
+# Local configuration (may contain secrets)
+dicom-docs-mcp.toml
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Editors
+.vscode/
+.idea/
