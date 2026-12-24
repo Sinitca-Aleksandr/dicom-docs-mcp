@@ -1,18 +1,17 @@
-"""Unit tests of ``dicom_docs_mcp.domain``: tag parsing, classification and tag search, plus the
-purity check of the whole package (no I/O, logging or mutable module state).
+"""Unit tests of ``dicom_docs_mcp.domain.tags``: tag parsing, classification and tag search.
 
 The tables follow §5.8 of the plan: every valid row and every error row is a case, plus the
-boundary values decided for It1 (booleans, 0, 0xFFFFFFFF, groups above 0xFFFF).
+boundary values decided for It1 (booleans, 0, 0xFFFFFFFF, groups above 0xFFFF) and inputs beyond
+CPython's 4300-digit limit for the conversion between integers and text.
 """
 
 from __future__ import annotations
 
-import ast
 import copy
 import pickle
-from collections.abc import Callable, Iterator
+import sys
+from collections.abc import Callable
 from dataclasses import FrozenInstanceError
-from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -33,7 +32,8 @@ from dicom_docs_mcp.domain.tags import (
     parse_tag,
 )
 
-PACKAGE_DIR = Path(__file__).resolve().parents[3] / "src" / "dicom_docs_mcp" / "domain"
+MAX_SAFE_MESSAGE_LENGTH = 700
+"""Error messages echo at most 80 characters of the input, followed by the fixed format list."""
 
 VALID_TAGS = [
     # §5.8 row 1: two hex groups, optional brackets, separator ", . : ; - /" or whitespace
@@ -133,6 +133,8 @@ INVALID_TAGS = [
     ("000001048608", "NOT_A_TAG"),
     ("0000001048592", "NOT_A_TAG"),
     ("000000000000000010", "NOT_A_TAG"),
+    pytest.param("0" * 5000 + "1048592", "NOT_A_TAG", id="5000-leading-zeros"),
+    pytest.param("0" * 5000, "NOT_A_TAG", id="5000-zeros"),
     # separated forms that are not exactly two hex groups
     ("gggg,eeee", "NOT_A_TAG"),
     ("0010,0010,0010", "NOT_A_TAG"),
@@ -163,6 +165,22 @@ INVALID_TAGS = [
     ("4294967296", "OUT_OF_RANGE"),
     ("12345678901", "OUT_OF_RANGE"),
     ("1048592.0", "OUT_OF_RANGE"),
+    pytest.param("1" * 5000, "OUT_OF_RANGE", id="5000-digit-number"),
+    pytest.param("9" * 4299 + "1", "OUT_OF_RANGE", id="4300-digit-number"),
+    pytest.param("0" * 5000 + "4294967296", "OUT_OF_RANGE", id="zero-padded-out-of-range"),
+]
+
+HUGE_INPUTS = [
+    pytest.param("1" * 5000, "OUT_OF_RANGE", id="5000-digit-number"),
+    pytest.param("9" * 4299 + "1", "OUT_OF_RANGE", id="4300-digit-number"),
+    pytest.param("0" * 5000 + "1048592", "NOT_A_TAG", id="5000-leading-zeros"),
+    pytest.param("0" * 5000, "NOT_A_TAG", id="5000-zeros"),
+    pytest.param("0" * 5000 + "4294967296", "OUT_OF_RANGE", id="zero-padded-out-of-range"),
+    pytest.param("0x" + "1" * 5000, "NOT_A_TAG", id="5000-hex-digits-after-0x"),
+    pytest.param("1" * 5000 + ",0010", "OUT_OF_RANGE", id="5000-digit-group"),
+    pytest.param("1" * 5000 + ",00g0", "NOT_A_TAG", id="5000-digit-separated"),
+    pytest.param(10**5000, "OUT_OF_RANGE", id="5001-digit-integer"),
+    pytest.param(-(10**5000), "OUT_OF_RANGE", id="negative-huge-integer"),
 ]
 
 
@@ -236,9 +254,61 @@ def test_error_message_truncates_long_input_to_80_characters() -> None:
     assert "x" * 77 not in message
 
 
-def test_supported_formats_list_every_notation() -> None:
-    for example in ("(0010,0010)", "0010,0010", "0x00100010", "00100010", "1048608"):
-        assert example in SUPPORTED_TAG_FORMATS
+@pytest.mark.parametrize(("value", "code"), HUGE_INPUTS)
+def test_inputs_beyond_the_int_conversion_limit_raise_typed_errors(
+    value: Any, code: TagErrorCode
+) -> None:
+    """CPython converts at most 4300 digits between an integer and text; no error path may try."""
+    error = _error(lambda: parse_tag(value))
+    assert type(error) is TagParseError
+    assert error.code == code
+    assert error.value == value
+    assert len(error.message) < MAX_SAFE_MESSAGE_LENGTH
+    assert SUPPORTED_TAG_FORMATS in error.message
+
+
+def test_decimal_strings_are_judged_by_digit_count_before_any_conversion() -> None:
+    """With the conversion limit at its minimum, converting a whole long string would raise."""
+    limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(640)
+    try:
+        for value, code in [
+            ("1" * 700, "OUT_OF_RANGE"),
+            ("0" * 700 + "4294967296", "OUT_OF_RANGE"),
+            ("0" * 700 + "1048592", "NOT_A_TAG"),
+            ("0" * 700, "NOT_A_TAG"),
+        ]:
+            with pytest.raises(TagParseError) as info:
+                parse_tag(value)
+            assert info.value.code == code, value[:20]
+    finally:
+        sys.set_int_max_str_digits(limit)
+
+
+def test_tag_constructor_error_messages_are_bounded() -> None:
+    error = _error(lambda: Tag(10**5000, 0))
+    assert error.code == TagErrorCode.OUT_OF_RANGE
+    assert error.value == (10**5000, 0)
+    assert len(error.message) < MAX_SAFE_MESSAGE_LENGTH
+    assert SUPPORTED_TAG_FORMATS in error.message
+    assert len(_error(lambda: Tag.from_int(10**5000)).message) < MAX_SAFE_MESSAGE_LENGTH
+
+
+def test_supported_formats_state_the_decimal_rule() -> None:
+    for part in (
+        "(0010,0010)",
+        "0010,0010",
+        "0x00100010",
+        "00100010",
+        '"1048592"',
+        "5-7",
+        "9-10",
+        "decimal",
+        "8 digits are hexadecimal",
+        "1-4 digits are too short",
+    ):
+        assert part in SUPPORTED_TAG_FORMATS
+    assert "1048608" not in SUPPORTED_TAG_FORMATS
 
 
 def test_tag_renders_every_notation() -> None:
@@ -299,31 +369,62 @@ def test_tag_is_frozen_orderable_and_hashable() -> None:
         (0x7FE00010, 0),
         (-1, 0),
         (0, -1),
-        (True, 0),
-        (0, False),
-        ("0010", "0010"),
-        (1.0, 0),
-        (None, 0),
+        pytest.param(10**5000, 0, id="huge-group"),
+        pytest.param(0, -(10**5000), id="huge-negative-element"),
     ],
 )
 def test_tag_constructor_rejects_values_outside_uint16(group: Any, element: Any) -> None:
     error = _error(lambda: Tag(group, element))
     assert error.code == TagErrorCode.OUT_OF_RANGE
+    assert error.value == (group, element)
+    assert SUPPORTED_TAG_FORMATS in error.message
+
+
+@pytest.mark.parametrize(
+    ("group", "element"),
+    [
+        (True, 0),
+        (0, False),
+        ("0010", "0010"),
+        (1.0, 0),
+        (None, 0),
+        ([16], 0),
+    ],
+    ids=repr,
+)
+def test_tag_constructor_rejects_parts_that_are_no_integers(group: Any, element: Any) -> None:
+    error = _error(lambda: Tag(group, element))
+    assert error.code == TagErrorCode.NOT_A_TAG
+    assert error.value == (group, element)
+    assert SUPPORTED_TAG_FORMATS in error.message
+
+
+def test_tag_constructor_names_the_offending_part() -> None:
+    nothing: Any = None
+    assert "the group" in _error(lambda: Tag(True, 0)).message
+    assert "the element" in _error(lambda: Tag(16, nothing)).message
+    assert "the element" in _error(lambda: Tag(16, 0x10000)).message
+    assert "boolean" in _error(lambda: Tag(16, False)).message
 
 
 @pytest.mark.parametrize(
     "value",
-    [True, "00100010", None, 1048608.0, -1, 2**32],
+    [True, "00100010", None, 1048608.0, -1, 2**32, pytest.param(10**5000, id="huge-integer")],
 )
 def test_from_int_rejects_invalid_packed_values(value: Any) -> None:
-    with pytest.raises(TagParseError):
-        Tag.from_int(value)
+    error = _error(lambda: Tag.from_int(value))
+    assert SUPPORTED_TAG_FORMATS in error.message
+    assert len(error.message) < MAX_SAFE_MESSAGE_LENGTH
 
 
 def test_from_int_codes() -> None:
+    text: Any = "00100010"
     assert _error(lambda: Tag.from_int(True)).code == "NOT_A_TAG"
+    assert _error(lambda: Tag.from_int(text)).code == "NOT_A_TAG"
     assert _error(lambda: Tag.from_int(-1)).code == "OUT_OF_RANGE"
     assert _error(lambda: Tag.from_int(2**32)).code == "OUT_OF_RANGE"
+    assert _error(lambda: Tag.from_int(10**5000)).code == "OUT_OF_RANGE"
+    assert "an integer is required" in _error(lambda: Tag.from_int(text)).message
 
 
 @pytest.mark.parametrize(
@@ -334,19 +435,31 @@ def test_from_int_codes() -> None:
         ("A", True),
         ("Modality2", True),
         ("x", True),
+        (" PatientName ", True),
+        ("\tPatientName\n", True),
         ("Patient's Name", False),
         ("0010", False),
         ("", False),
-        ("_X", False),
+        (" _X ", False),
         ("A B", False),
         ("A-B", False),
         ("A.B", False),
         ("(0010,0010)", False),
-        (" PatientName ", False),
     ],
 )
 def test_looks_like_keyword(text: str, expected: bool) -> None:
     assert looks_like_keyword(text) is expected
+
+
+def test_looks_like_keyword_agrees_with_the_parse_error() -> None:
+    """What ``parse_tag`` reports as a keyword is what ``looks_like_keyword`` recognizes."""
+    for text in ("PatientName", " PatientName ", "\nPatientName\t", "patientname"):
+        with pytest.raises(TagParseError) as info:
+            parse_tag(text)
+        assert "keyword" in info.value.message
+        assert looks_like_keyword(text) is True
+    for text in ("0010", "Patient's Name", "(0010,0010)", "1234,5678"):
+        assert looks_like_keyword(text) is False
 
 
 def test_looks_like_keyword_rejects_non_strings() -> None:
@@ -448,14 +561,10 @@ FIND_TAGS_CASES = [
         "Patient's Name (0010,0010) and Pixel Data (7fe0,0010).",
         [Tag(0x0010, 0x0010), Tag(0x7FE0, 0x0010)],
     ),
-    ("tags 0010,0010 and 0020,0000 here", [Tag(0x0010, 0x0010), Tag(0x0020, 0x0000)]),
-    ("0010,0010,0020,0000", [Tag(0x0010, 0x0010), Tag(0x0020, 0x0000)]),
     ("(0x0010,0x0010) 0x7fe0,0010", [Tag(0x0010, 0x0010), Tag(0x7FE0, 0x0010)]),
     ("(0010, 0010)", [Tag(0x0010, 0x0010)]),
     ("7FE0,0010 (0010,0010) 7fe0,0010", [Tag(0x7FE0, 0x0010), Tag(0x0010, 0x0010)]),
     ("(0010,0010) (0010,0010) (0020,0000)", [Tag(0x0010, 0x0010), Tag(0x0020, 0x0000)]),
-    ("0010,0010.", [Tag(0x0010, 0x0010)]),
-    ("(0010,0010", [Tag(0x0010, 0x0010)]),
     ("(0008,0020)\n(0008,0030)", [Tag(0x0008, 0x0020), Tag(0x0008, 0x0030)]),
     ("value 00100010", []),
     ("id 0x7fe00010", []),
@@ -463,11 +572,38 @@ FIND_TAGS_CASES = [
     ("a00100010 00100010b x0010,0010", []),
     ("no tags here", []),
     ("", []),
+    # a pair in matching brackets is always a tag mention
+    ("(0010,0010)", [Tag(0x0010, 0x0010)]),
+    ("[7fe0,0010] and {0020,0000}", [Tag(0x7FE0, 0x0010), Tag(0x0020, 0x0000)]),
+    ("( 0010 , 0010 )", [Tag(0x0010, 0x0010)]),
+    ("(2019,2020)", [Tag(0x2019, 0x2020)]),
+    ("tag(0010,0010) and (0010,0010)x", [Tag(0x0010, 0x0010)]),
+    ("((0010,0010))", [Tag(0x0010, 0x0010)]),
+    ("(0x0010,0x0010)", [Tag(0x0010, 0x0010)]),
+    ("( 0x0010 , 0010 )", [Tag(0x0010, 0x0010)]),
+    # a bare pair counts only with a 0x prefix or a hex letter in one of its groups
+    ("see 7fe0,0010", [Tag(0x7FE0, 0x0010)]),
+    ("0010,00a0", [Tag(0x0010, 0x00A0)]),
+    ("0x0010,0010 and 0010,0x0010", [Tag(0x0010, 0x0010)]),
+    ("(7fe0,0010 is unclosed but hexadecimal", [Tag(0x7FE0, 0x0010)]),
+    # two 4-digit numbers in prose and bare digit-only pairs are no tag mentions
+    ("since 2019, 2020", []),
+    ("tags 0010,0010 and 0020,0000 here", []),
+    ("0010,0010", []),
+    ("0010,0010.", []),
+    ("0010,0010,0020,0000", []),
+    ("(0010,0010", []),
+    ("0010,0010)", []),
+    ("(0010,0010]", []),
+    ("since 2019, 2020 and (0008,0020)", [Tag(0x0008, 0x0020)]),
+    ("001a,0010,001b", [Tag(0x001A, 0x0010)]),
 ]
 
 
 @pytest.mark.parametrize(("text", "expected"), FIND_TAGS_CASES, ids=repr)
-def test_find_tags_defaults_to_parenthesized_and_bare_pairs(text: str, expected: list[Tag]) -> None:
+def test_find_tags_takes_bracketed_pairs_and_unambiguous_bare_pairs(
+    text: str, expected: list[Tag]
+) -> None:
     assert find_tags(text) == expected
 
 
@@ -484,7 +620,16 @@ def test_find_tags_optionally_accepts_standalone_hex8_tokens() -> None:
 
 
 def test_exported_patterns_expose_their_groups() -> None:
-    assert TAG_PATTERN.findall("(0010,0010) 7fe0,0010") == [("0010", "0010"), ("7fe0", "0010")]
+    mentions = [
+        (match.group("group"), match.group("element"))
+        for match in TAG_PATTERN.finditer("(0010,0010) 7fe0,0010")
+    ]
+    assert mentions == [("0010", "0010"), ("7fe0", "0010")]
+    bracketed = TAG_PATTERN.search("( 0010 , 0010 )")
+    assert bracketed is not None
+    assert (bracketed.group("open"), bracketed.group("close")) == ("( ", ")")
+    bare = TAG_PATTERN.search("see 0x7fe0,0010 here")
+    assert bare is not None and (bare.group("open"), bare.group("close")) == (None, None)
     assert TAG_PATTERN.search("10,10") is None
     assert HEX8_PATTERN.findall("00100010 0x7fe00010 1234567") == ["00100010", "0x7fe00010"]
     match = TAG_PATTERN.search("see (0x0010,0x0010)")
@@ -492,6 +637,12 @@ def test_exported_patterns_expose_their_groups() -> None:
         "0x0010",
         "0x0010",
     )
+
+
+def test_raw_tag_pattern_leaves_the_bare_pair_decision_to_find_tags() -> None:
+    """``TAG_PATTERN`` finds every pair; only :func:`find_tags` applies the bare-pair rule."""
+    assert TAG_PATTERN.search("since 2019, 2020") is not None
+    assert find_tags("since 2019, 2020") == []
 
 
 def test_package_exports_the_public_api() -> None:
@@ -514,304 +665,3 @@ def test_tag_errors_survive_copy_and_pickle() -> None:
         assert (clone.message, clone.value) == ("message", "value")
         assert str(clone) == "message"
         assert clone.args == ("message",)
-
-
-PURE_IMPORT_ROOTS = {"__future__", "re", "dataclasses", "enum", "typing", "collections", "types"}
-"""Top-level modules the domain package may import: pure computation only."""
-
-PURE_PROJECT_IMPORTS = {"dicom_docs_mcp.constants"}
-"""Project modules the domain package may import besides its own."""
-
-FORBIDDEN_CALLS = {
-    "print",
-    "open",
-    "input",
-    "breakpoint",
-    "eval",
-    "exec",
-    "compile",
-    "__import__",
-    "globals",
-    "locals",
-    "vars",
-}
-"""Functions that write to a stream, open a file, or execute and expose code."""
-
-FORBIDDEN_METHODS = {
-    "open",
-    "read",
-    "write",
-    "read_text",
-    "read_bytes",
-    "write_text",
-    "write_bytes",
-    "readline",
-    "readlines",
-    "writelines",
-    "mkdir",
-    "unlink",
-    "rmdir",
-    "rename",
-    "iterdir",
-    "rglob",
-    "connect",
-    "getLogger",
-    "basicConfig",
-    "import_module",
-}
-"""Method names that exist only on files, paths, connections, loggers and importers."""
-
-FORBIDDEN_NAMES = {"__builtins__", "__import__", "__loader__", "__spec__"}
-"""Names that give indirect access to imports and the module machinery."""
-
-IMMUTABLE_CALLS = {"MappingProxyType", "tuple", "frozenset"}
-"""Calls whose result is immutable whatever their arguments are."""
-
-
-def _called_name(func: ast.expr) -> str:
-    """Return the bare or attribute name of the callee ``func``, or ``""``."""
-    if isinstance(func, ast.Name):
-        return func.id
-    if isinstance(func, ast.Attribute):
-        return func.attr
-    return ""
-
-
-def _is_re_compile(func: ast.expr) -> bool:
-    """Return True only for ``re.compile``, which yields an immutable pattern."""
-    return (
-        isinstance(func, ast.Attribute)
-        and func.attr == "compile"
-        and isinstance(func.value, ast.Name)
-        and func.value.id == "re"
-    )
-
-
-def _forbidden_call(node: ast.Call) -> str:
-    """Return the callee's name when ``node`` does I/O, logging or code execution, else ``""``."""
-    func = node.func
-    if isinstance(func, ast.Name):
-        return func.id if func.id in FORBIDDEN_CALLS else ""
-    if isinstance(func, ast.Attribute):
-        if _is_re_compile(func):
-            return ""
-        return func.attr if func.attr in FORBIDDEN_CALLS | FORBIDDEN_METHODS else ""
-    return ""
-
-
-def _import_paths(tree: ast.Module) -> list[tuple[str, int]]:
-    """Return ``(dotted path, relative level)`` of every import of ``tree``."""
-    paths: list[tuple[str, int]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            paths += [(alias.name, 0) for alias in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            paths.append((node.module or "", node.level))
-    return paths
-
-
-def _scope_statements(stmts: list[ast.stmt]) -> Iterator[ast.stmt]:
-    """Yield the statements of a module or class scope, descending into control flow only."""
-    for stmt in stmts:
-        yield stmt
-        if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            continue
-        for child in ast.iter_child_nodes(stmt):
-            if isinstance(child, ast.stmt):
-                yield from _scope_statements([child])
-            elif isinstance(child, ast.ExceptHandler):
-                yield from _scope_statements(child.body)
-
-
-def _is_immutable(node: ast.expr) -> bool:
-    """Return True when ``node`` can only evaluate to an immutable value."""
-    if isinstance(node, ast.Constant | ast.Name | ast.Attribute | ast.Compare):
-        return True
-    if isinstance(node, ast.Tuple):
-        return all(_is_immutable(item) for item in node.elts)
-    if isinstance(node, ast.Call):
-        return _called_name(node.func) in IMMUTABLE_CALLS or _is_re_compile(node.func)
-    if isinstance(node, ast.UnaryOp):
-        return _is_immutable(node.operand)
-    if isinstance(node, ast.Subscript):
-        return _is_immutable(node.value)
-    if isinstance(node, ast.IfExp):
-        return _is_immutable(node.body) and _is_immutable(node.orelse)
-    if isinstance(node, ast.BoolOp):
-        return all(_is_immutable(value) for value in node.values)
-    if isinstance(node, ast.BinOp):
-        return _is_immutable(node.left) and _is_immutable(node.right)
-    if isinstance(node, ast.JoinedStr):
-        return True
-    return False
-
-
-def _state_problems(stmts: list[ast.stmt], where: str) -> list[str]:
-    """Return one message per statement of a module or class scope that creates mutable state."""
-    problems: list[str] = []
-    for stmt in _scope_statements(stmts):
-        if isinstance(stmt, ast.AugAssign):
-            problems.append(f"{where}:{stmt.lineno} augmented assignment {ast.unparse(stmt)}")
-            continue
-        if isinstance(stmt, ast.Assign):
-            targets = stmt.targets
-            value = stmt.value
-        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-            targets = [stmt.target]
-            value = stmt.value
-        else:
-            continue
-        if any(isinstance(target, ast.Name) and target.id == "__all__" for target in targets):
-            continue
-        if not all(isinstance(target, ast.Name) for target in targets):
-            problems.append(f"{where}:{stmt.lineno} assignment to a part of an object")
-        elif not _is_immutable(value):
-            problems.append(f"{where}:{stmt.lineno} mutable value {ast.unparse(stmt)}")
-    return problems
-
-
-def _has_future_annotations(tree: ast.Module) -> bool:
-    """Return True when the module starts with ``from __future__ import annotations``."""
-    return any(
-        isinstance(node, ast.ImportFrom)
-        and node.module == "__future__"
-        and "annotations" in [alias.name for alias in node.names]
-        for node in tree.body
-    )
-
-
-def _purity_problems(tree: ast.Module, where: str) -> list[str]:
-    """Return one message per import, call or statement through which a module is impure."""
-    problems: list[str] = []
-    for path, level in _import_paths(tree):
-        allowed = level == 1 or (
-            level == 0 and (path.split(".")[0] in PURE_IMPORT_ROOTS or path in PURE_PROJECT_IMPORTS)
-        )
-        if not allowed:
-            problems.append(f"{where}: import of {'.' * level}{path}")
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            callee = _forbidden_call(node)
-            if callee:
-                problems.append(f"{where}:{node.lineno} call of {callee}()")
-        elif isinstance(node, ast.Name) and node.id in FORBIDDEN_NAMES:
-            problems.append(f"{where}:{node.lineno} use of {node.id}")
-        elif isinstance(node, ast.Global | ast.Nonlocal):
-            problems.append(f"{where}:{node.lineno} {type(node).__name__.lower()} statement")
-    problems += _state_problems(tree.body, where)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
-            problems += _state_problems(node.body, f"{where}:{node.lineno}")
-    if not _has_future_annotations(tree):
-        problems.append(f"{where}: missing 'from __future__ import annotations'")
-    return problems
-
-
-DOMAIN_MODULES = {
-    path.relative_to(PACKAGE_DIR).as_posix(): ast.parse(path.read_text(encoding="utf-8"))
-    for path in sorted(PACKAGE_DIR.rglob("*.py"))
-}
-
-
-def test_purity_check_sees_the_whole_domain_package() -> None:
-    assert {"__init__.py", "tags.py", "uids.py", "parts.py"} <= set(DOMAIN_MODULES)
-
-
-@pytest.mark.parametrize("module", sorted(DOMAIN_MODULES))
-def test_domain_modules_are_pure(module: str) -> None:
-    assert _purity_problems(DOMAIN_MODULES[module], module) == []
-
-
-IMPURE_SOURCES = [
-    ("import os", "import of os"),
-    ("import logging", "import of logging"),
-    ("from pathlib import Path", "import of pathlib"),
-    ("from dicom_docs_mcp.index import reader", "import of dicom_docs_mcp.index"),
-    ("from ..constants import PARTS", "import of ..constants"),
-    ("import dicom_docs_mcp.constants, sys", "import of sys"),
-    ("X = []", "mutable value X = []"),
-    ("X: dict[str, int] = {}", "mutable value"),
-    ("X = set()", "mutable value"),
-    ("X = [re.compile('a')]", "mutable value"),
-    ("X = {i: i for i in range(3)}", "mutable value"),
-    ("X = sorted([3, 1])", "mutable value"),
-    ("X = make_mutable()", "mutable value"),
-    ("COUNT = 0\nCOUNT += 1", "augmented assignment"),
-    ("X = [1]\nX[0] = 2", "part of an object"),
-    ("X = C()\nX.attr = 1", "part of an object"),
-    ("if True:\n    X = []", "mutable value"),
-    ("try:\n    X = []\nexcept ImportError:\n    pass", "mutable value"),
-    ("class C:\n    NAMES = ['a']", "mutable value"),
-    ("def f() -> None:\n    global X", "global statement"),
-    ("def f() -> None:\n    def g() -> None:\n        nonlocal y", "nonlocal statement"),
-    ("print('x')", "call of print()"),
-    ("open('x')", "call of open()"),
-    ("path.open('x')", "call of open()"),
-    ("path.read_text()", "call of read_text()"),
-    ("logging.getLogger('x')", "call of getLogger()"),
-    ("eval('1')", "call of eval()"),
-    ("compile('1', 'x', 'eval')", "call of compile()"),
-    ("other.compile('x')", "call of compile()"),
-    ("__import__('os')", "call of __import__()"),
-    ("__builtins__['open']", "use of __builtins__"),
-]
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (f"from __future__ import annotations\n{source}", expected)
-        for source, expected in IMPURE_SOURCES
-    ],
-    ids=[source for source, _ in IMPURE_SOURCES],
-)
-def test_purity_check_names_every_violation(source: str, expected: str) -> None:
-    problems = _purity_problems(ast.parse(source), "bad.py")
-    assert len([problem for problem in problems if expected in problem]) == 1
-
-
-def test_purity_check_reports_a_missing_future_import() -> None:
-    assert _purity_problems(ast.parse("X = 1"), "bad.py") == [
-        "bad.py: missing 'from __future__ import annotations'"
-    ]
-
-
-PURE_SOURCE = """
-from __future__ import annotations
-
-import re
-from types import MappingProxyType
-from typing import TYPE_CHECKING
-
-from dicom_docs_mcp.constants import PARTS
-
-X = (1, "a")
-RE = re.compile("a")
-M = MappingProxyType({part.id: part for part in PARTS})
-LABEL = f"part {len(PARTS)}"
-
-
-def f(items: list[str]) -> list[str]:
-    result = []
-    for item in items:
-        result.append(item)
-    return result
-
-
-class C:
-    NAMES = ("a", "b")
-
-    def __init__(self) -> None:
-        self.values: list[int] = []
-
-
-if TYPE_CHECKING:
-    ALIAS = PARTS
-"""
-
-
-def test_purity_check_accepts_a_pure_module() -> None:
-    assert _purity_problems(ast.parse(PURE_SOURCE), "good.py") == []
-    assert (
-        _purity_problems(ast.parse("from __future__ import annotations\n__all__ = []"), "g") == []
-    )

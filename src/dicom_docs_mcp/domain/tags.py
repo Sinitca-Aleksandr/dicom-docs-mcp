@@ -29,14 +29,17 @@ __all__ = [
 SUPPORTED_TAG_FORMATS: Final = (
     'supported formats: "(0010,0010)" or "0010,0010" (two hex groups of 1-4 digits separated by '
     '"," or "." or ":" or ";" or "-" or "/" or a space, optionally wrapped in (), [] or {}), '
-    '"0x00100010" (0x and 8 hex digits), "00100010" (8 hex digits, hexadecimal), '
-    '"1048608" (decimal digits only) or the packed integer 1048608'
+    '"0x00100010" (0x and 8 hex digits), "00100010" (8 hex digits, hexadecimal), "1048592" '
+    "(digit-only strings of 5-7 or 9-10 digits are decimal; 8 digits are hexadecimal and "
+    "1-4 digits are too short) or the packed integer 1048592"
 )
 """Appended to every :class:`TagParseError` message."""
 
 _MAX_ECHO_LENGTH: Final = 80
+_MAX_ECHO_BITS: Final = 14_000
+"""Just under CPython's default limit of 4300 digits for converting an integer to text."""
 _MAX_PACKED: Final = 0xFFFFFFFF
-_MAX_GROUP: Final = 0xFFFF
+_MAX_UINT16: Final = 0xFFFF
 _MAX_DECIMAL_DIGITS: Final = 10
 """Digits of the largest packed value: the decimal fallback takes 5-7 or 9-10 digits."""
 
@@ -85,8 +88,18 @@ class TagParseError(ValueError):
         return type(self), (self.code, self.message, self.value)
 
 
+def _is_echoable(value: object) -> bool:
+    """Return True when ``repr(value)`` stays inside CPython's limit for int-to-text conversion."""
+    if isinstance(value, int):
+        return value.bit_length() <= _MAX_ECHO_BITS
+    if isinstance(value, tuple):
+        return all(_is_echoable(item) for item in value)
+    return True
+
+
 def _echo(value: object) -> str:
-    text = repr(value)
+    """Return at most 80 characters of ``repr(value)``; huge integers are named, not written out."""
+    text = repr(value) if _is_echoable(value) else f"<{type(value).__name__}>"
     return text if len(text) <= _MAX_ECHO_LENGTH else text[: _MAX_ECHO_LENGTH - 3] + "..."
 
 
@@ -96,10 +109,6 @@ def _fail(code: TagErrorCode, problem: str, value: object) -> TagParseError:
         f"Cannot parse {_echo(value)} as a DICOM tag: {problem}. {SUPPORTED_TAG_FORMATS}.",
         value,
     )
-
-
-def _is_uint16(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_GROUP
 
 
 @dataclass(frozen=True, order=True)
@@ -114,11 +123,17 @@ class Tag:
 
     def __post_init__(self) -> None:
         for name, value in (("group", self.group), ("element", self.element)):
-            if not _is_uint16(value):
-                raise TagParseError(
+            if isinstance(value, bool) or not isinstance(value, int):
+                problem = (
+                    f"the {name} is a boolean, which is no tag part"
+                    if isinstance(value, bool)
+                    else f"the {name} must be an integer in 0..0xFFFF, got {value!r}"
+                )
+                raise _fail(TagErrorCode.NOT_A_TAG, problem, (self.group, self.element))
+            if not 0 <= value <= _MAX_UINT16:
+                raise _fail(
                     TagErrorCode.OUT_OF_RANGE,
-                    f"Tag {name} must be an integer in 0..0xFFFF (got {value!r}); "
-                    f"received group={self.group!r}, element={self.element!r}",
+                    f"the {name} {_echo(value)} is outside 0..0xFFFF",
                     (self.group, self.element),
                 )
 
@@ -130,16 +145,16 @@ class Tag:
         if not isinstance(value, int):
             raise _fail(
                 TagErrorCode.NOT_A_TAG,
-                f"an integer or a string is required, got {type(value).__name__}",
+                f"an integer is required, got {type(value).__name__}",
                 value,
             )
         if value < 0 or value > _MAX_PACKED:
             raise _fail(
                 TagErrorCode.OUT_OF_RANGE,
-                f"the packed tag value {value} is outside 0..0xFFFFFFFF",
+                "the packed tag value is outside 0..0xFFFFFFFF, the largest packed tag value",
                 value,
             )
-        return cls(value >> 16, value & _MAX_GROUP)
+        return cls(value >> 16, value & _MAX_UINT16)
 
     @property
     def as_int(self) -> int:
@@ -176,10 +191,11 @@ def _unwrap_brackets(text: str) -> tuple[str | None, str | None]:
 
 def _group_value(raw: str, digits: str, name: str) -> int:
     value = int(digits[2:] if digits[:2].lower() == "0x" else digits, 16)
-    if value > _MAX_GROUP:
+    if value > _MAX_UINT16:
         raise _fail(
             TagErrorCode.OUT_OF_RANGE,
-            f"the {name} {digits} is above 0xFFFF; group and element are at most 4 hex digits",
+            f"the {name} {_echo(digits)} is above 0xFFFF; group and element are at most "
+            "4 hex digits",
             raw,
         )
     return value
@@ -200,17 +216,30 @@ def _pair_problem(core: str, bracketed: bool) -> str:
 
 
 def _from_decimal_string(raw: str, digits: str) -> Tag:
+    """Read a digit-only string as a decimal packed value, judging the digit count first.
+
+    CPython converts at most 4300 digits between an integer and text, so the length decides
+    before anything is converted and only the significant digits (at most 10) ever are.
+    """
     if len(digits) <= 4:
         raise _fail(
             TagErrorCode.NOT_A_TAG,
             f"{len(digits)} digits are too short for a tag: use 8 hex digits or a separated pair",
             raw,
         )
-    value = int(digits)
+    significant = digits.lstrip("0") or "0"
+    if len(significant) > _MAX_DECIMAL_DIGITS:
+        raise _fail(
+            TagErrorCode.OUT_OF_RANGE,
+            "a decimal packed tag has at most 10 digits, so this value is above 0xFFFFFFFF, "
+            "the largest packed tag value",
+            raw,
+        )
+    value = int(significant)
     if value > _MAX_PACKED:
         raise _fail(
             TagErrorCode.OUT_OF_RANGE,
-            f"the decimal value {digits} is above 0xFFFFFFFF, the largest packed tag value",
+            f"the decimal value {significant} is above 0xFFFFFFFF, the largest packed tag value",
             raw,
         )
     if len(digits) > _MAX_DECIMAL_DIGITS:
@@ -220,7 +249,7 @@ def _from_decimal_string(raw: str, digits: str) -> Tag:
             "(8 digits are hexadecimal)",
             raw,
         )
-    return Tag(value >> 16, value & _MAX_GROUP)
+    return Tag(value >> 16, value & _MAX_UINT16)
 
 
 def _from_token(raw: str, text: str) -> Tag:
@@ -231,7 +260,7 @@ def _from_token(raw: str, text: str) -> Tag:
             return Tag.from_int(int(digits, 16))
         raise _fail(
             TagErrorCode.NOT_A_TAG,
-            f"a 0x-prefixed tag has exactly 8 hex digits such as 0x00100010 (got {digits!r})",
+            f"a 0x-prefixed tag has exactly 8 hex digits such as 0x00100010 (got {_echo(digits)})",
             raw,
         )
     if _HEX_TOKEN_RE.fullmatch(text):
@@ -288,10 +317,11 @@ def parse_tag(value: str | int) -> Tag:
 def looks_like_keyword(s: str) -> bool:
     """Return True when ``s`` has the shape of a DICOM keyword.
 
-    Letters and digits only, starting with a letter: ``"PatientName"`` yes, ``"Patient's Name"``
-    and ``"0010"`` no. The keyword itself is resolved against the registry elsewhere.
+    The string is trimmed first, as :func:`parse_tag` does. Letters and digits only, starting
+    with a letter: ``"PatientName"`` and ``" PatientName "`` yes, ``"Patient's Name"`` and
+    ``"0010"`` no. The keyword itself is resolved against the registry elsewhere.
     """
-    return isinstance(s, str) and _KEYWORD_RE.fullmatch(s) is not None
+    return isinstance(s, str) and _KEYWORD_RE.fullmatch(s.strip()) is not None
 
 
 class TagClass(StrEnum):
@@ -379,16 +409,21 @@ def classify_tag(tag: Tag) -> TagClass:
     return TagClass.STANDARD
 
 
-_HEX4: Final = r"(?:0[xX])?[0-9A-Fa-f]{4}"
-_PAIR_FRAGMENT: Final = rf"(?P<group>{_HEX4})\s*,\s*(?P<element>{_HEX4})"
+_PAIR_FRAGMENT: Final = (
+    r"(?P<open>[(\[{]\s*)?(?<![0-9A-Za-z])(?P<group>(?:0[xX])?[0-9A-Fa-f]{4})\s*,\s*"
+    r"(?P<element>(?:0[xX])?[0-9A-Fa-f]{4})(?![0-9A-Za-z])\s*(?P<close>[)\]}])?"
+)
 _HEX8_FRAGMENT: Final = r"(?P<hex8>(?:0[xX])?[0-9A-Fa-f]{8})"
 _NOT_ALNUM_BEFORE: Final = r"(?<![0-9A-Za-z])"
 _NOT_ALNUM_AFTER: Final = r"(?![0-9A-Za-z])"
 
-TAG_PATTERN: Final[re.Pattern[str]] = re.compile(
-    f"{_NOT_ALNUM_BEFORE}{_PAIR_FRAGMENT}{_NOT_ALNUM_AFTER}"
-)
-"""``(gggg,eeee)`` and bare ``gggg,eeee`` mentions: 4 hex digits per group, optional ``0x``."""
+TAG_PATTERN: Final[re.Pattern[str]] = re.compile(_PAIR_FRAGMENT)
+"""``(gggg,eeee)`` and bare ``gggg,eeee`` mentions: 4 hex digits per group, optional ``0x``.
+
+Brackets around the pair, when present, are captured in the ``open`` and ``close`` groups. The
+pattern does not judge bare digit-only pairs such as ``2019, 2020`` in prose: :func:`find_tags`
+does.
+"""
 
 HEX8_PATTERN: Final[re.Pattern[str]] = re.compile(
     f"{_NOT_ALNUM_BEFORE}{_HEX8_FRAGMENT}{_NOT_ALNUM_AFTER}"
@@ -396,15 +431,35 @@ HEX8_PATTERN: Final[re.Pattern[str]] = re.compile(
 """Standalone 8-hex-digit tokens with optional ``0x``; ambiguous (dates, numbers), so opt-in."""
 
 _ANY_TAG_RE: Final[re.Pattern[str]] = re.compile(
-    f"{_NOT_ALNUM_BEFORE}(?:{_PAIR_FRAGMENT}|{_HEX8_FRAGMENT}){_NOT_ALNUM_AFTER}"
+    f"(?:{_PAIR_FRAGMENT}|{_NOT_ALNUM_BEFORE}{_HEX8_FRAGMENT}{_NOT_ALNUM_AFTER})"
 )
+
+_HAS_LETTER_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z]")
+
+
+def _is_tag_mention(match: re.Match[str]) -> bool:
+    """Tell a tag mention from two 4-digit numbers that stand side by side in prose.
+
+    A pair in matching brackets is always a tag mention. A bare pair counts only when one of its
+    groups has a ``0x`` prefix or a hex letter: ``"7fe0,0010"`` and ``"0x0010,0010"`` do,
+    ``"2019, 2020"`` and a bare ``"0010,0010"`` do not.
+    """
+    opener, closer = match.group("open"), match.group("close")
+    if opener is not None and closer is not None:
+        return closer == _CLOSERS[_OPENERS.index(opener[0])]
+    return (
+        _HAS_LETTER_RE.search(match.group("group")) is not None
+        or _HAS_LETTER_RE.search(match.group("element")) is not None
+    )
 
 
 def find_tags(text: str, allow_bare_hex8: bool = False) -> list[Tag]:
     """Return the distinct tags mentioned in ``text``, in order of first appearance.
 
-    Recognizes ``(gggg,eeee)`` and bare ``gggg,eeee`` (exactly 4 hex digits per group, optional
-    ``0x``); with ``allow_bare_hex8`` also standalone 8-hex-digit tokens such as ``00100010``.
+    Recognizes ``(gggg,eeee)`` in matching brackets and bare pairs such as ``7fe0,0010``
+    (exactly 4 hex digits per group, optional ``0x``). A bare pair counts only when a group has
+    a ``0x`` prefix or a hex letter, so two 4-digit numbers in prose are no tags. With
+    ``allow_bare_hex8`` also standalone 8-hex-digit tokens such as ``00100010``.
     """
     found: list[Tag] = []
     seen: set[Tag] = set()
@@ -414,8 +469,10 @@ def find_tags(text: str, allow_bare_hex8: bool = False) -> list[Tag]:
             if not allow_bare_hex8:
                 continue
             tag = Tag.from_int(int(hex8, 16))
-        else:
+        elif _is_tag_mention(match):
             tag = Tag(int(match.group("group"), 16), int(match.group("element"), 16))
+        else:
+            continue
         if tag not in seen:
             seen.add(tag)
             found.append(tag)
