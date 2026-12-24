@@ -6,18 +6,21 @@ line between the blocks plus the character offset of every ``xml:id`` inside the
 :func:`render_table_markdown` turns a normalized table into a GFM pipe table and
 :func:`math_to_text` MathML into linear text.
 
-Elements are dispatched by local name through the public tables :data:`INLINE_ELEMENTS` and
-:data:`BLOCK_ELEMENTS`; anything else is rendered generically by recursing into its children,
-so unknown or misplaced markup never raises. References (``xref``, ``olink``) take their text
-from a :class:`~dicom_docs_mcp.docbook.links.LinkResolver`; an unresolved reference renders as
-``[ref <id>]``. Prose text is whitespace-collapsed and, unless ``RenderOptions.escape`` is off,
-``*``, ``_``, ``|``, ``<`` and backslashes are escaped; the verbatim elements keep their
-whitespace unescaped inside fenced code. A table rendered as a block carries its caption line
-(``**Table <label>: <caption>**``) above the pipe table.
+Elements are dispatched by local name through the public tables :data:`RENDER_INLINE_ELEMENTS`
+and :data:`RENDER_BLOCK_ELEMENTS`; anything else is rendered generically by recursing into its
+children, so unknown or misplaced markup never raises. References (``xref``, ``olink``) take
+their text from a :class:`~dicom_docs_mcp.docbook.links.LinkResolver`; an unresolved reference
+renders as ``[ref <id>]``. Prose text is whitespace-collapsed and, unless ``RenderOptions.escape``
+is off, ``*``, ``_``, ``|``, ``<`` and backslashes are escaped; the verbatim elements keep
+their whitespace unescaped inside fenced code. A paragraph cannot open a Markdown block with
+its first characters (``>``, ``- ``, ``1.``, ``#``, a fence), whatever ``escape`` says. A table
+rendered as a block carries its caption line (``**Table <label>: <caption>**``) above the pipe
+table.
 """
 
 from __future__ import annotations
 
+import html
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -40,8 +43,8 @@ from dicom_docs_mcp.docbook.xmlutil import (
 )
 
 __all__ = [
-    "BLOCK_ELEMENTS",
-    "INLINE_ELEMENTS",
+    "RENDER_BLOCK_ELEMENTS",
+    "RENDER_INLINE_ELEMENTS",
     "RenderOptions",
     "math_to_text",
     "render_block",
@@ -76,6 +79,12 @@ pathological markup cannot exhaust the interpreter stack. The real parts nest at
 levels; the deepest dispatch chain costs six interpreter frames per level, so the guard stops
 at about 600 of the 1000 frames of the default recursion limit whatever sits below it."""
 
+_MAX_MATH_DEPTH: Final = 32
+"""Nesting depth of MathML from which :func:`math_to_text` stops converting and gives the
+concatenated text of the subtree. The function recurses on its own, outside the engine, with
+two interpreter frames per level; the real parts nest their formulas at most 16 levels
+deep."""
+
 _CONTROL: Final = re.compile("[\x00\x01]")
 _MARKER: Final = re.compile("\x00([^\x00\x01]*)\x01")
 _LEADING: Final = re.compile(r"^(?:\s|\x00[^\x00\x01]*\x01)+")
@@ -91,6 +100,27 @@ _OWN_LINE_BLOCK: Final = re.compile(r"^(?:\x00[^\x00\x01]*\x01)*(?:[-+*] |\d{1,9
 """Matches a rendered block that cannot follow other text on its Markdown line: a list item,
 a table row, a quotation or anything that spans several lines (markers of ``xml:id`` values in
 front are ignored)."""
+
+_MARKER_PATTERN: Final = r"\x00[^\x00\x01]*\x01"
+"""Regular expression of a marker (the brackets are part of the expression)."""
+
+_BLOCK_START: Final = re.compile(
+    "^(?P<marks>(?:" + _MARKER_PATTERN + ")*)"
+    r"(?:\d{1,9}(?P<delim>[.)])(?=\s|$)"
+    r"|(?P<fence>[`~]{3,})"
+    r"|(?P<marker>>|[-+*](?=\s|$)|#{1,6}(?=\s|$)|[-*_](?:[ \t]*[-*_]){2,}(?=[ \t]*$)))"
+)
+"""The first characters of a paragraph when they would open a Markdown block: an ordered-list
+marker with its delimiter, a run of three or more backticks or tildes, a quotation, a bullet,
+a heading or a thematic break (markers of ``xml:id`` values may stand in front)."""
+
+_ESCAPED_START: Final = re.compile(
+    "^(?:(?:" + _MARKER_PATTERN + r")*)\\(?=(?:(?:" + _MARKER_PATTERN + r")*)[>`~#+-])"
+)
+"""A backslash in front of a paragraph that :func:`_escape_block_start` generated, before the
+character it escapes; markers of ``xml:id`` values may stand between the two. Prose escapes
+(``\\|``, ``\\*``, ``\\<`` …) do not match: they stay in front of the markers, glued to their
+character, as the table code expects of ``\\|``."""
 
 _Handler = Callable[["_Engine", etree._Element], str]
 
@@ -152,11 +182,12 @@ def _tidy(text: str) -> str:
 def _leaf(text: str, escape: bool) -> str:
     """Return one text node of prose.
 
-    Zero-width characters are removed, NBSP becomes a space and whitespace runs become one
-    space (decision D16); a leading or trailing space is kept for the join with the
-    neighbours. ``escape`` escapes the Markdown characters of the core.
+    Zero-width characters and the two control characters of the markers are removed, NBSP
+    becomes a space and whitespace runs become one space (decision D16); a leading or
+    trailing space is kept for the join with the neighbours. ``escape`` escapes the Markdown
+    characters of the core.
     """
-    clean = _ZERO_WIDTH.sub("", text)
+    clean = _CONTROL.sub("", _ZERO_WIDTH.sub("", text))
     core = " ".join(clean.split())
     if not core:
         return " " if clean else ""
@@ -190,7 +221,12 @@ def _wrap(text: str, opening: str, closing: str) -> str:
 
 
 def _code_span(code: str) -> str:
-    """Return ``code`` as a code span whose delimiter is longer than any backtick run inside."""
+    """Return ``code`` as a code span whose delimiter is longer than any backtick run inside.
+
+    Without content the result is ``""``: a pair of backticks alone is not a code span.
+    """
+    if not code:
+        return ""
     longest = max((len(run) for run in _BACKTICKS.findall(code)), default=0)
     if code.startswith("`") or code.endswith("`"):
         code = f" {code} "
@@ -213,6 +249,57 @@ def _escape_pipe(match: re.Match[str]) -> str:
 def _escape_pipes(text: str) -> str:
     """Return ``text`` with every pipe escaped that is not escaped yet (table cells)."""
     return _BACKSLASH_PIPE.sub(_escape_pipe, text)
+
+
+def _escape_leading_fence(text: str, start: int, fence: str) -> str:
+    """Return ``text`` without the fence that its run of backticks or tildes at ``start`` opens.
+
+    A code span with such a delimiter becomes HTML (a backslash in front of it would break
+    the span); anything else gets its first character escaped.
+    """
+    if fence[0] == "`":
+        closing = re.compile(r"(?<!`)" + fence + r"(?!`)")
+        end = closing.search(text, start + len(fence))
+        if end is not None:
+            content = text[start + len(fence) : end.start()]
+            padded = len(content) > 1 and content[0] == " " and content[-1] == " "
+            if padded and content.strip():
+                content = content[1:-1]
+            code = html.escape(content, quote=False)
+            return f"{text[:start]}<code>{code}</code>{text[end.end() :]}"
+    return f"{text[:start]}\\{text[start:]}"
+
+
+def _escape_block_start(text: str) -> str:
+    """Return a paragraph whose first characters cannot open a Markdown block.
+
+    ``>``, ``-``, ``+``, ``#`` and a run of three or more tildes get a backslash in front; the
+    delimiter of an ordered-list marker ("1." outside a list) is escaped; a code span with a
+    delimiter of three or more backticks becomes HTML (:func:`_escape_leading_fence`). The
+    escape stands in front of the markers of ``xml:id`` values. Anything that :func:`_leaf`
+    escapes already (``*``, ``_``) needs nothing.
+    """
+    match = _BLOCK_START.match(text)
+    if match is None:
+        return text
+    if match.group("delim") is not None:
+        start = match.start("delim")
+        return f"{text[:start]}\\{text[start:]}"
+    if match.group("fence") is not None:
+        return _escape_leading_fence(text, match.end("marks"), match.group("fence") or "")
+    return "\\" + text
+
+
+def _marked(marker: str, text: str) -> str:
+    """Return ``marker`` in front of ``text``, behind the block-start escape of ``text``.
+
+    Markers of ``xml:id`` values precede the first character an element contributes; the
+    escape that keeps a paragraph from opening a Markdown block is generated markup, so the
+    marker goes behind it and an offset never points at it.
+    """
+    if marker and _ESCAPED_START.match(text):
+        return "\\" + marker + text[1:]
+    return marker + text
 
 
 def _quoted_lines(text: str) -> str:
@@ -311,10 +398,11 @@ def _is_math(element: object) -> bool:
 
 
 def _math_text(text: str | None) -> str:
-    """Return a MathML text node: whitespace-only nodes are dropped, as presentation MathML does."""
+    """Return a MathML text node: whitespace-only nodes are dropped, as presentation MathML does;
+    the control characters of the markers are removed."""
     if not text:
         return ""
-    return " ".join(_ZERO_WIDTH.sub("", text).split())
+    return " ".join(_CONTROL.sub("", _ZERO_WIDTH.sub("", text)).split())
 
 
 def _math_children(element: etree._Element) -> list[etree._Element]:
@@ -325,13 +413,34 @@ def _math_children(element: etree._Element) -> list[etree._Element]:
     ]
 
 
-def _math_concat(element: etree._Element) -> str:
-    """Return the text of ``element`` and of every child converted by :func:`math_to_text`."""
+def _math_join(
+    element: etree._Element, children: list[etree._Element], converted: list[str]
+) -> str:
+    """Return the text of ``element``, its converted ``children`` and the tails in order."""
     parts = [_math_text(element.text)]
+    index = 0
     for child in element:
-        if isinstance(child.tag, str) and local_name(child.tag) not in _MATH_SKIPPED:
-            parts.append(math_to_text(child))
+        if index < len(children) and child is children[index]:
+            parts.append(converted[index])
+            index += 1
         parts.append(_math_text(child.tail))
+    return "".join(parts)
+
+
+def _math_flat(element: etree._Element) -> str:
+    """Return the text of ``element`` and of every descendant in document order, without
+    recursion and without structure (the fallback of the depth guard of :func:`math_to_text`)."""
+    parts = [_math_text(element.text)]
+    frames: list[tuple[Iterator[etree._Element], str]] = [(iter(element), "")]
+    while frames:
+        node = next(frames[-1][0], None)
+        if node is None:
+            parts.append(frames.pop()[1])
+        elif isinstance(node.tag, str) and local_name(node.tag) not in _MATH_SKIPPED:
+            parts.append(_math_text(node.text))
+            frames.append((iter(node), _math_text(node.tail)))
+        else:
+            parts.append(_math_text(node.tail))
     return "".join(parts)
 
 
@@ -343,50 +452,56 @@ def math_to_text(element: etree._Element) -> str:
     ``mi``, ``mn``, ``mo`` and every other element give the concatenated text of their
     descendants, so the DocBook element around an equation is accepted as well. Whitespace-only
     text nodes are dropped and ``annotation`` children are skipped; anything that is not an
-    element gives ``""``.
+    element gives ``""``. Nested deeper than :data:`_MAX_MATH_DEPTH` an element gives the
+    concatenated text of its subtree, so that pathological markup cannot exhaust the
+    interpreter stack.
+    """
+    return _math_to_text(element, 0)
+
+
+def _math_to_text(element: etree._Element, depth: int) -> str:
+    """Return :func:`math_to_text` of ``element`` nested ``depth`` levels below the root.
+
+    The children are converted once, whatever shape the element turns out to have.
     """
     tag = _tag_of(element)
     if tag is None:
         return ""
-    if not _is_math(element):
-        return _math_concat(element)
-    name = local_name(tag)
-    children = _math_children(element)
-    if name in ("msub", "msup", "msubsup", "mfrac"):
-        converted = [math_to_text(child) for child in children]
-        count = len(children)
-        if name == "mfrac" and count >= 2:
-            return "(" + ")/(".join(converted) + ")"
-        if name == "msub" and count >= 2:
-            return f"{converted[0]}_{converted[1]}"
-        if name == "msup" and count >= 2:
-            return f"{converted[0]}^{converted[1]}"
-        if name == "msubsup" and count >= 3:
-            return f"{converted[0]}_{converted[1]}^{converted[2]}"
-    elif name == "msqrt":
-        return f"sqrt({_math_concat(element)})"
-    elif name == "mtable":
-        rows = [child for child in children if local_name(child.tag) in ("mtr", "mlabeledtr")]
+    if depth >= _MAX_MATH_DEPTH:
+        return _math_flat(element)
+    name = local_name(tag) if _is_math(element) else ""
+    if name == "mtable":
+        rows = [
+            child
+            for child in element
+            if isinstance(child.tag, str) and local_name(child.tag) in ("mtr", "mlabeledtr")
+        ]
         if rows:
-            return "; ".join(_math_row(row) for row in rows)
-    return _math_concat(element)
+            return "; ".join(_math_row(row, depth) for row in rows)
+    children = _math_children(element)
+    converted = [_math_to_text(child, depth + 1) for child in children]
+    count = len(children)
+    if name == "mfrac" and count >= 2:
+        return "(" + ")/(".join(converted) + ")"
+    if name == "msub" and count >= 2:
+        return f"{converted[0]}_{converted[1]}"
+    if name == "msup" and count >= 2:
+        return f"{converted[0]}^{converted[1]}"
+    if name == "msubsup" and count >= 3:
+        return f"{converted[0]}_{converted[1]}^{converted[2]}"
+    if name == "msqrt":
+        return f"sqrt({_math_join(element, children, converted)})"
+    return _math_join(element, children, converted)
 
 
-def _math_row(row: etree._Element) -> str:
+def _math_row(row: etree._Element, depth: int) -> str:
     """Return one ``mtr`` of an ``mtable``: its ``mtd`` cells joined by " & "."""
     cells = [
         child for child in row if isinstance(child.tag, str) and local_name(child.tag) == "mtd"
     ]
-    return " & ".join(math_to_text(cell) for cell in cells) if cells else math_to_text(row)
-
-
-def _flush(run: list[str]) -> list[str]:
-    """Return the pending inline run as one paragraph when it has content, and empty it."""
-    if not run:
-        return []
-    text = _tidy("".join(run))
-    run.clear()
-    return [text] if text else []
+    if not cells:
+        return _math_to_text(row, depth)
+    return " & ".join(_math_to_text(cell, depth + 1) for cell in cells)
 
 
 class _Engine:
@@ -394,8 +509,10 @@ class _Engine:
 
     With ``track`` on, the rendered strings carry a marker (``\\x00<xml:id>\\x01``) in front of
     the first character of every element that has an ``xml:id``; :meth:`document` turns the
-    markers into offsets. The two characters cannot occur in parsed XML, so a marker never
-    collides with content, and they are removed from the answers of callbacks.
+    markers into offsets. The two characters cannot occur in parsed XML (the parser rejects
+    them) and are removed from every piece of content that enters the output (text nodes,
+    code, MathML text, attributes, ``xml:id`` values, answers of callbacks), so a marker never
+    collides with content.
     :attr:`_link_depth` counts the hyperlinks being rendered: Markdown has no nested links, so
     a ``link`` inside a hyperlink is rendered as text only. :attr:`_flat` counts the contexts
     whose blocks are flattened to one line (a table cell, a footnote, a block inside an inline
@@ -429,7 +546,7 @@ class _Engine:
         """Return the marker of ``element``: ``""`` without an ``xml:id`` or without tracking."""
         if not self._track:
             return ""
-        xml_id = element.get(XML_ID_ATTR)
+        xml_id = _CONTROL.sub("", element.get(XML_ID_ATTR) or "")
         return f"\x00{xml_id}\x01" if xml_id else ""
 
     def _leaf(self, text: str, escape: bool = True) -> str:
@@ -439,6 +556,22 @@ class _Engine:
         """Return external text as prose: the answer of a resolver, the plain text of a cell."""
         text = _external(text)
         return _tidy(self._leaf(text)) if text else ""
+
+    def _flush(self, run: list[str]) -> list[str]:
+        """Return the pending inline run as one paragraph when it has content, and empty it."""
+        if not run:
+            return []
+        text = _tidy("".join(run))
+        run.clear()
+        return [self._block_start(text)] if text else []
+
+    def _block_start(self, text: str) -> str:
+        """Return ``text`` made safe as the first line of a block (:func:`_escape_block_start`).
+
+        Where lines are flattened to one (:attr:`_flat`) nothing parses blocks, and the text
+        stays as it is.
+        """
+        return text if self._flat else _escape_block_start(text)
 
     # --- inline content ----
 
@@ -523,9 +656,7 @@ class _Engine:
         finally:
             self._depth -= 1
         out = _trim(out)
-        if out:
-            out = self._marker(element) + out
-        return out
+        return _marked(self._marker(element), out) if out else ""
 
     def _place(self, run: list[str], blocks: list[str], child: etree._Element) -> None:
         """Put a block-level child after the pending inline run.
@@ -535,15 +666,15 @@ class _Engine:
         """
         text = self._block(child)
         if text:
-            blocks.extend(_flush(run))
+            blocks.extend(self._flush(run))
             blocks.append(text)
 
     def _flow(self, element: etree._Element, skip: frozenset[str] = frozenset()) -> list[str]:
         """Return the content of ``element`` as blocks in document order.
 
         Runs of inline nodes (text, inline elements, unknown elements) become paragraphs;
-        child blocks named in :data:`BLOCK_ELEMENTS` become blocks of their own; children
-        whose local name is in ``skip`` are left out (a parent handles them itself).
+        child blocks named in :data:`RENDER_BLOCK_ELEMENTS` become blocks of their own;
+        children whose local name is in ``skip`` are left out (a parent handles them itself).
         """
         blocks: list[str] = []
         run: list[str] = []
@@ -557,15 +688,14 @@ class _Engine:
                     run.append(self._inline_element(child))
             if child.tail:
                 run.append(self._leaf(child.tail))
-        blocks.extend(_flush(run))
+        blocks.extend(self._flush(run))
         return blocks
 
     def _flow_of(self, element: etree._Element, skip: frozenset[str] = frozenset()) -> list[str]:
         """Return :meth:`_flow` of ``element`` with the marker of ``element`` on the first block."""
         blocks = self._flow(element, skip)
-        marker = self._marker(element)
-        if blocks and marker:
-            blocks[0] = marker + blocks[0]
+        if blocks:
+            blocks[0] = _marked(self._marker(element), blocks[0])
         return blocks
 
     def _container(self, element: etree._Element) -> str:
@@ -593,7 +723,7 @@ class _Engine:
             if isinstance(child.tag, str):
                 name = local_name(child.tag)
                 if name in items:
-                    pieces.extend((text, False) for text in _flush(run))
+                    pieces.extend((text, False) for text in self._flush(run))
                     body = self._block(child)
                     if body:
                         number += 1
@@ -601,13 +731,13 @@ class _Engine:
                 elif name in _BLOCK_HANDLERS:
                     text = self._block(child)
                     if text:
-                        pieces.extend((loose, False) for loose in _flush(run))
+                        pieces.extend((loose, False) for loose in self._flush(run))
                         pieces.append((text, False))
                 else:
                     run.append(self._inline_element(child))
             if child.tail:
                 run.append(self._leaf(child.tail))
-        pieces.extend((text, False) for text in _flush(run))
+        pieces.extend((text, False) for text in self._flush(run))
         joined = ""
         previous_item = False
         for piece, is_item in pieces:
@@ -633,10 +763,9 @@ class _Engine:
                     if term:
                         terms.append(term)
                 elif name == definition_name:
-                    marker = self._marker(child)
                     blocks = self._flow(child)
-                    if blocks and marker:
-                        blocks[0] = marker + blocks[0]
+                    if blocks:
+                        blocks[0] = _marked(self._marker(child), blocks[0])
                     definitions.extend(blocks)
                 elif name in _BLOCK_HANDLERS:
                     self._place(run, others, child)
@@ -644,7 +773,7 @@ class _Engine:
                     run.append(self._inline_element(child))
             if child.tail:
                 run.append(self._leaf(child.tail))
-        others.extend(_flush(run))
+        others.extend(self._flush(run))
         if terms:
             head = f"**{' / '.join(terms)}**"
             if definitions:
@@ -771,12 +900,27 @@ def _emphasis(engine: _Engine, element: etree._Element) -> str:
 
 
 def _code(engine: _Engine, element: etree._Element) -> str:
-    return _code_span(engine._inline(element, plain=True))
+    """Return a code-like element as a code span.
+
+    Without content the result is ``""``; whitespace alone gives one space, so that the words
+    on both sides stay apart (as an empty ``emphasis`` does).
+    """
+    content = engine._inline_children(element, plain=True)
+    text = _tidy(content)
+    if text:
+        return _code_span(text)
+    return " " if _has_space(content) else ""
+
+
+def _attribute(value: str | None) -> str:
+    """Return an attribute value normalized and without the control characters of the markers
+    (for attributes whose text reaches the output)."""
+    return _CONTROL.sub("", normalize_attribute(value or ""))
 
 
 def _xref(engine: _Engine, element: etree._Element) -> str:
     """Return an ``xref``: the resolver's text, else ``[ref <linkend>]``."""
-    linkend = normalize_attribute(element.get("linkend") or "")
+    linkend = _attribute(element.get("linkend"))
     text = ""
     if engine._resolver is not None and linkend:
         text = engine._prose(engine._resolver.resolve_xref(linkend, element.get("xrefstyle")))
@@ -785,8 +929,8 @@ def _xref(engine: _Engine, element: etree._Element) -> str:
 
 def _olink(engine: _Engine, element: etree._Element) -> str:
     """Return an ``olink``: the resolver's text, else ``[ref <targetdoc>#<targetptr>]``."""
-    targetdoc = normalize_attribute(element.get("targetdoc") or "")
-    targetptr = normalize_attribute(element.get("targetptr") or "")
+    targetdoc = _attribute(element.get("targetdoc"))
+    targetptr = _attribute(element.get("targetptr"))
     text = ""
     if engine._resolver is not None:
         text = engine._prose(
@@ -804,12 +948,12 @@ def _url(engine: _Engine, element: etree._Element) -> str | None:
     if not engine._options.link_urls:
         return None
     url = ""
-    linkend = normalize_attribute(element.get("linkend") or "")
+    linkend = _attribute(element.get("linkend"))
     if linkend and engine._resolver is not None:
         url = _external(engine._resolver.resolve_link(linkend))
     if not url:
         href = element.get(_XLINK_HREF) or element.get("url")
-        url = normalize_attribute(href) if href else ""
+        url = _attribute(href) if href else ""
     return url or None
 
 
@@ -917,8 +1061,11 @@ def _dropped(engine: _Engine, element: etree._Element) -> str:
 
 
 def _verbatim(engine: _Engine, element: etree._Element) -> str:
-    """Return a verbatim element as fenced code: whitespace kept, nothing escaped or rendered."""
-    code = element_text(element, collapse=False).strip("\n")
+    """Return a verbatim element as fenced code: whitespace kept, nothing escaped or rendered.
+
+    Only the two control characters of the markers are removed.
+    """
+    code = _CONTROL.sub("", element_text(element, collapse=False)).strip("\n")
     return _fence(code.rstrip()) if code.strip() else ""
 
 
@@ -1045,7 +1192,7 @@ def _biblioentry(engine: _Engine, element: etree._Element) -> str:
     for child in element:
         if isinstance(child.tag, str) and local_name(child.tag) != "info":
             pieces.append(engine._inline_of(child))
-    return _sentences(pieces)
+    return engine._block_start(_sentences(pieces))
 
 
 def _bibliography(engine: _Engine, element: etree._Element) -> str:
@@ -1107,7 +1254,7 @@ def _labelled(kind: str, label: str, title: str) -> str:
 
 def _caption(engine: _Engine, element: etree._Element, kind: str) -> str:
     """Return ``"<Kind> <label>: <title>"`` with the parts that exist, else ``""``."""
-    label = normalize_attribute(element.get("label") or "")
+    label = _attribute(element.get("label"))
     title = _title(engine, element)
     if not label and not title:
         return ""
@@ -1244,13 +1391,15 @@ _BLOCK_HANDLERS: Final[Mapping[str, _Handler]] = MappingProxyType(
     }
 )
 
-INLINE_ELEMENTS: Final[frozenset[str]] = frozenset(_INLINE_HANDLERS)
+RENDER_INLINE_ELEMENTS: Final[frozenset[str]] = frozenset(_INLINE_HANDLERS)
 """Inline elements the renderer handles explicitly (dispatched by local name); everything else
 is rendered as the concatenated text of its descendants."""
 
-BLOCK_ELEMENTS: Final[frozenset[str]] = frozenset(_BLOCK_HANDLERS)
+RENDER_BLOCK_ELEMENTS: Final[frozenset[str]] = frozenset(_BLOCK_HANDLERS)
 """Block elements the renderer handles explicitly (dispatched by local name), dropped ones
-included; everything else is rendered as a generic container of its children."""
+included; everything else is rendered as a generic container of its children. This is not the
+block-level text set of :mod:`dicom_docs_mcp.docbook.xmlutil`
+(:data:`dicom_docs_mcp.docbook.xmlutil.BLOCK_ELEMENTS`), which has another purpose."""
 
 
 # --- public functions ------------------------------------------------------------------------

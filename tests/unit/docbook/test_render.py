@@ -7,18 +7,20 @@ invented, except the captions and section titles the plan quotes as examples.
 from __future__ import annotations
 
 import dataclasses
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
-from typing import Final
+from typing import Any, Final
 
 import lxml.etree as etree
 import pytest
 
-from dicom_docs_mcp.docbook import render
+import dicom_docs_mcp.docbook
+from dicom_docs_mcp.docbook import render, xmlutil
 from dicom_docs_mcp.docbook.links import StaticLinkResolver
 from dicom_docs_mcp.docbook.reader import Block
 from dicom_docs_mcp.docbook.render import (
-    BLOCK_ELEMENTS,
-    INLINE_ELEMENTS,
+    RENDER_BLOCK_ELEMENTS,
+    RENDER_INLINE_ELEMENTS,
     RenderOptions,
     math_to_text,
     render_block,
@@ -28,7 +30,7 @@ from dicom_docs_mcp.docbook.render import (
     render_table_markdown,
 )
 from dicom_docs_mcp.docbook.tables import Cell, Table, parse_table
-from dicom_docs_mcp.docbook.xmlutil import MATHML_NS, make_parser
+from dicom_docs_mcp.docbook.xmlutil import MATHML_NS, XML_ID_ATTR, make_parser
 
 NS: Final = "http://docbook.org/ns/docbook"
 XLINK: Final = "http://www.w3.org/1999/xlink"
@@ -102,6 +104,151 @@ def test_para_is_a_block_of_collapsed_prose() -> None:
     assert _block(para) == "An invented paragraph with irregular spacing."
 
 
+BLOCK_STARTS: Final = [
+    ("> quoted words", r"\> quoted words"),
+    (">", r"\>"),
+    (">Include the series", r"\>Include the series"),
+    ("- bullet words", r"\- bullet words"),
+    ("-", r"\-"),
+    ("+ plus words", r"\+ plus words"),
+    ("1. numbered words", r"1\. numbered words"),
+    ("1) numbered words", r"1\) numbered words"),
+    ("2026. numbered words", r"2026\. numbered words"),
+    ("1.", r"1\."),
+    ("# heading words", r"\# heading words"),
+    ("###### heading words", r"\###### heading words"),
+    ("#", r"\#"),
+    ("---", r"\---"),
+    ("----", r"\----"),
+    ("- - -", r"\- - -"),
+    ("~~~ words", r"\~~~ words"),
+    ("``` words", r"\``` words"),
+]
+NOT_BLOCK_STARTS: Final = [
+    "1.5 mm",
+    "2026-12-24",
+    "1.zero",
+    "#hashtag",
+    "####### seven hashes",
+    "--force",
+    "a - b",
+    "-1 degree",
+    "a\n> b",
+]
+
+
+@pytest.mark.parametrize(("text", "expected"), BLOCK_STARTS, ids=[t[0] for t in BLOCK_STARTS])
+def test_a_paragraph_cannot_open_a_markdown_block(text: str, expected: str) -> None:
+    """Prose escaping covers ``* _ | <`` and backslashes only; a quotation, a list, a heading
+    or a fence that the first characters of a paragraph would open is neutralized, whatever
+    ``RenderOptions.escape`` says."""
+    assert _block(f"<para>{text}</para>") == expected
+    assert _block(f"<para>{text}</para>", None, RenderOptions(escape=False)) == expected
+    assert _block(f"<example><para>{text}</para></example>") == expected
+
+
+@pytest.mark.parametrize("text", NOT_BLOCK_STARTS)
+def test_words_that_only_look_like_a_block_marker_are_left_alone(text: str) -> None:
+    assert _block(f"<para>{text}</para>") == text.replace("\n", " ")
+
+
+def test_block_markers_are_neutralized_after_a_blank_line_inside_a_block() -> None:
+    assert (
+        _block("<listitem><para>First.</para><para>- second</para><para>> third</para></listitem>")
+        == "First.\n\n\\- second\n\n\\> third"
+    )
+    assert (
+        _block(
+            "<itemizedlist><listitem><para>First.</para><para>1. second</para></listitem>"
+            "</itemizedlist>"
+        )
+        == "- First.\n\n  1\\. second"
+    )
+    assert (
+        _block(
+            "<orderedlist><listitem><para>First.</para><para># second</para></listitem>"
+            "</orderedlist>"
+        )
+        == "1. First.\n\n   \\# second"
+    )
+    assert _block("<note><para>First.</para><para>+ second</para></note>") == (
+        "> **Note:** First.\n>\n> \\+ second"
+    )
+    assert (
+        _block(
+            "<variablelist><varlistentry><term>T</term><listitem><para>First.</para>"
+            "<para>> second</para></listitem></varlistentry></variablelist>"
+        )
+        == "**T** — First.\n\n\\> second"
+    )
+    assert _block("<biblioentry><date>2020.</date><title>Invented</title></biblioentry>") == (
+        "2020\\. Invented"
+    )
+
+
+def test_block_markers_stay_as_they_are_in_fenced_code_and_flattened_text() -> None:
+    listing = (
+        "<programlisting># not a heading\n- not a list item\n> not a quote\n"
+        "```not a fence</programlisting>"
+    )
+    assert _block(listing) == (
+        "````\n# not a heading\n- not a list item\n> not a quote\n```not a fence\n````"
+    )
+    table = _rows(
+        "<tbody><tr><td><para>- not a list item</para></td><td><para># not a heading</para></td>"
+        "<td><para>&gt; not a quote</para></td></tr></tbody>"
+    )
+    row = "| - not a list item | # not a heading | > not a quote |"
+    assert render_table_markdown(table) == _lines(row, "| --- | --- | --- |")
+    assert render_cell(table.rows[0][0]) == "- not a list item"
+    footnote = "<para>Claim.<footnote><para>- not a list item</para></footnote></para>"
+    assert _block(footnote) == "Claim. (Footnote: - not a list item)"
+
+
+def test_the_offset_skips_the_escape_that_keeps_a_block_closed() -> None:
+    """The escape is generated markup: an offset points at the first character after it."""
+    markdown, offsets = _offsets(
+        "<para xml:id='p'>- <emphasis xml:id='e'>invented</emphasis> w</para>"
+    )
+    assert markdown == "\\- *invented* w"
+    assert offsets == {"p": 1, "e": 3}
+    assert markdown[offsets["p"] :] == "- *invented* w"
+    markdown, offsets = _offsets("<sidebar xml:id='s'><para xml:id='p'>> invented</para></sidebar>")
+    assert markdown == "\\> invented"
+    assert offsets == {"s": 1, "p": 1}
+    markdown, offsets = _offsets("<para xml:id='p'><phrase xml:id='x'>- invented</phrase></para>")
+    assert markdown == "\\- invented"
+    assert offsets == {"p": 1, "x": 1}
+    markdown, offsets = _offsets("<para xml:id='p'>1. invented</para>")
+    assert markdown == "1\\. invented"
+    assert offsets == {"p": 0}
+    markdown, offsets = _offsets("<para xml:id='p'>* invented</para>")
+    assert markdown == "\\* invented"
+    assert offsets == {"p": 0}
+    table = (
+        "<table><thead><tr><th><para>K</para></th><th><para>M</para></th></tr></thead>"
+        "<tbody><tr><td><para xml:id='c'>| value</para></td><td><para>a</para></td></tr>"
+        "</tbody></table>"
+    )
+    markdown, offsets = _offsets(table)
+    assert markdown == "| K | M |\n| --- | --- |\n| \\| value | a |"
+    assert markdown[offsets["c"] :] == "\\| value | a |"
+
+
+def test_a_leading_code_span_with_a_long_delimiter_becomes_html() -> None:
+    """Three or more backticks at the start of a line open a fence, and a backslash in front
+    of them would break the code span."""
+    assert _block("<para><literal>``a``</literal> b</para>") == "<code>``a``</code> b"
+    assert _block("<para><literal>`a`</literal> b</para>") == "`` `a` `` b"
+    assert _block("<para>see <literal>``a``</literal> b</para>") == "see ``` ``a`` ``` b"
+    assert _block("<listitem><para>x</para><para><literal>``a``</literal></para></listitem>") == (
+        "x\n\n<code>``a``</code>"
+    )
+    markdown, offsets = _offsets("<para xml:id='p'><literal>``a``</literal></para>")
+    assert markdown == "<code>``a``</code>"
+    assert offsets == {"p": 0}
+
+
 @pytest.mark.parametrize(
     ("inner", "expected"),
     [
@@ -159,6 +306,27 @@ def test_para_is_a_block_of_collapsed_prose() -> None:
 )
 def test_inline_elements(inner: str, expected: str) -> None:
     assert _inline(inner) == expected
+
+
+CODE_NAMES: Final = (
+    "literal code guilabel replaceable option parameter sgmltag filename command computeroutput"
+)
+
+
+@pytest.mark.parametrize("name", CODE_NAMES.split())
+def test_an_empty_code_element_is_no_code_span(name: str) -> None:
+    """A pair of backticks without content is not a code span; whitespace alone keeps the
+    neighbouring words apart, as an empty ``emphasis`` does."""
+    assert _inline(f"<{name}/>") == ""
+    assert _inline(f"<{name}></{name}>") == ""
+    assert _block(f"<{name}/>") == ""
+    assert _block(f"<{name}>   </{name}>") == ""
+    assert _inline(f"a<{name}/>b") == "ab"
+    assert _inline(f"a<{name}> </{name}>b") == "a b"
+    assert _inline(f"a<{name}>\n  </{name}> b") == "a b"
+    assert _inline(f"a<{name}><emphasis/></{name}>b") == "ab"
+    assert _inline(f"<emphasis><{name}/> words</emphasis>") == "*words*"
+    assert _inline(f"a<{name}>x</{name}>b") == "a`x`b"
 
 
 # --- references ------------------------------------------------------------------------------
@@ -729,8 +897,8 @@ def test_an_admonition_that_opens_with_a_table_or_fenced_code_starts_on_a_new_li
     assert _block("<tip><programlisting>x = 1</programlisting></tip>") == "\n".join(
         ["> **Tip:**", ">", "> ```", "> x = 1", "> ```"]
     )
-    assert _block("<note><para>2. starts like a list item.</para></note>") == "\n".join(
-        ["> **Note:**", ">", "> 2. starts like a list item."]
+    assert _block("<note><para>2. looks like a list item.</para></note>") == (
+        "> **Note:** 2\\. looks like a list item."
     )
     assert _block("<note><para><superscript>2</superscript> starts with markup.</para></note>") == (
         "> **Note:** <sup>2</sup> starts with markup."
@@ -1035,6 +1203,75 @@ def test_render_block_accepts_blocks_and_elements_and_render_inline_the_children
     )
     assert render_inline(etree.Comment("para")) == ""
     assert render_inline(None) == ""  # type: ignore[arg-type]
+
+
+FORGED: Final = "\x00forged\x01"
+"""A complete marker as it would have to appear in content to forge an offset."""
+
+
+def test_lxml_admits_no_control_characters() -> None:
+    """The offset scheme rests on U+0000 and U+0001 never occurring in an element tree. With
+    this libxml2 (lxml 6.2.1, huge-tree mode on) ``&#1;`` and ``&#0;`` are fatal errors, not
+    warnings, and lxml refuses the characters as the text of a tree as well; should another
+    version admit them, ``_leaf`` strips them and this test has to be rewritten."""
+    document = b"<para xml:id='p'>&#1;forged&#0;x</para>"
+    with pytest.raises(etree.XMLSyntaxError, match="invalid xmlChar value"):
+        etree.fromstring(document, make_parser())
+    with pytest.raises(ValueError, match="control characters"):
+        _first("<para>x</para>").text = FORGED
+
+
+def _tree(source: str) -> Any:
+    """Return the first element of ``source`` as a tree of the standard library.
+
+    The renderer only needs ``tag``, ``text``, ``tail`` and ``get`` of an element; such a tree
+    is the only way to put the marker characters into content at all.
+    """
+    return ET.fromstring(f'<root xmlns="{NS}">{source}</root>')[0]
+
+
+def test_control_characters_of_a_tree_cannot_forge_an_offset() -> None:
+    """Whatever path content takes into the output, the marker characters are removed there:
+    text nodes, verbatim code, MathML text, attributes, ``xml:id`` values and resolver
+    answers. The text around them stays, and only the ``xml:id`` of the elements themselves
+    is recorded."""
+
+    class Forging:
+        def resolve_xref(self, linkend: str, xrefstyle: str | None) -> str | None:
+            return f"{FORGED}x"
+
+        def resolve_olink(
+            self, targetdoc: str, targetptr: str, xrefstyle: str | None
+        ) -> str | None:
+            return "\x01x\x00"
+
+        def resolve_link(self, linkend: str) -> str | None:
+            return None
+
+    para = _tree("<para xml:id='p'>x</para>")
+    para.text = f"{FORGED}x{FORGED}"
+    assert render_blocks([para]) == ("forgedxforged", {"p": 0})
+    assert render_block(para) == "forgedxforged"
+    assert render_inline(para) == "forgedxforged"
+    listing = _tree("<programlisting xml:id='v'>x</programlisting>")
+    listing.text = f"{FORGED}print()\n\x01other\x00"
+    assert render_blocks([listing]) == ("```\nforgedprint()\nother\n```", {"v": 0})
+    node = _tree(f'<math xmlns="{MATHML_NS}"><mi>x</mi></math>')
+    node[0].text = f"{FORGED}x"
+    assert math_to_text(node) == "forgedx"
+    xref = _tree("<xref linkend='x'/>")
+    xref.set("linkend", f"{FORGED}x")
+    assert render_blocks([xref]) == ("[ref forgedx]", {})
+    link = _tree("<link url='https://example.invalid/'>t</link>")
+    link.set("url", f"https://example.invalid/{FORGED}x")
+    assert render_block(link) == "[t](https://example.invalid/forgedx)"
+    figure = _tree("<figure><title>T</title></figure>")
+    figure.set("label", f"{FORGED}L")
+    assert render_block(figure) == "**Figure forgedL: T**"
+    para.set(XML_ID_ATTR, f"{FORGED}p")
+    assert render_blocks([para]) == ("forgedxforged", {"forgedp": 0})
+    references = "<para xml:id='p'><xref linkend='x'/> <olink targetdoc='d' targetptr='x'/></para>"
+    assert render_blocks([_tree(references)], Forging()) == ("forgedx x", {"p": 0})
 
 
 # --- tables ----------------------------------------------------------------------------------
@@ -1589,9 +1826,31 @@ def test_deeply_nested_markup_does_not_exhaust_the_recursion_limit(depth: int) -
         + "</listitem></itemizedlist>" * depth
     )
     assert "deep" in _block(lists)
+    math = "<mrow>" * depth + "<mi>deep</mi>" + "</mrow>" * depth
+    assert "deep" in math_to_text(_math(math))
+    assert "deep" in _block(f"<para><inlineequation>{math}</inlineequation></para>")
     markdown, offsets = _offsets(f"<para xml:id='p'>{inline}</para>")
     assert offsets == {"p": 0}
     assert "deep" in markdown
+
+
+def test_deep_mathml_gives_flat_text_instead_of_a_recursion_error() -> None:
+    """``math_to_text`` recurses on its own, outside the depth guard of the engine: nested
+    deeper than its own guard (32 levels below the root) an element gives the concatenated
+    text of its subtree."""
+    deep = 1500
+    rows = "<mrow>" * deep + "<msup><mi>x</mi><mn>2</mn></msup>" + "</mrow>" * deep
+    assert math_to_text(_math(rows)) == "x2"
+    sups = "<msup><mi>s</mi>" * deep + "<mi>deep</mi>" + "</msup>" * deep
+    assert "deep" in math_to_text(_math(sups))
+    fracs = "<mfrac>" * deep + "<mn>1</mn><mn>deep</mn>" + "</mfrac>" * deep
+    assert "deep" in math_to_text(_math(fracs))
+    inner = "<msup><mi>x</mi><mn>2</mn></msup>"
+    assert math_to_text(_math("<mrow>" * 30 + inner + "</mrow>" * 30)) == "x^2"
+    assert math_to_text(_math("<mrow>" * 31 + inner + "</mrow>" * 31)) == "x2"
+    cells = "<mn>1</mn><mn>2</mn>"
+    assert math_to_text(_math("<mfrac>" * 31 + cells + "</mfrac>" * 31)) == "(1)/(2)"
+    assert math_to_text(_math("<mfrac>" * 32 + cells + "</mfrac>" * 32)) == "12"
 
 
 GUARD_CHAINS: Final = {
@@ -1606,6 +1865,11 @@ GUARD_CHAINS: Final = {
         "<itemizedlist><listitem>",
         "</listitem></itemizedlist>",
         "<listitem>deep</listitem>",
+    ),
+    "math": (
+        f"<para><inlineequation><math xmlns='{MATHML_NS}'><mrow>",
+        "</mrow></math></inlineequation></para>",
+        "deep",
     ),
     "sidebars": ("<para><sidebar>", "</sidebar></para>", "deep"),
     "steps": ("<procedure><step>", "</step></procedure>", "deep"),
@@ -1739,10 +2003,10 @@ def test_options_are_given_per_call() -> None:
 
 
 def test_dispatch_tables_are_frozen_sets_of_the_handled_names() -> None:
-    assert isinstance(INLINE_ELEMENTS, frozenset)
-    assert isinstance(BLOCK_ELEMENTS, frozenset)
-    assert INLINE_ELEMENTS == frozenset(INLINE_NAMES.split())
-    assert BLOCK_ELEMENTS == frozenset(BLOCK_NAMES.split()) | {
+    assert isinstance(RENDER_INLINE_ELEMENTS, frozenset)
+    assert isinstance(RENDER_BLOCK_ELEMENTS, frozenset)
+    assert RENDER_INLINE_ELEMENTS == frozenset(INLINE_NAMES.split())
+    assert RENDER_BLOCK_ELEMENTS == frozenset(BLOCK_NAMES.split()) | {
         "title",
         "varlistentry",
         "bibliodiv",
@@ -1750,14 +2014,14 @@ def test_dispatch_tables_are_frozen_sets_of_the_handled_names() -> None:
         "step",
         "substeps",
     }
-    assert not INLINE_ELEMENTS & BLOCK_ELEMENTS
-    assert set(VERBATIM) <= BLOCK_ELEMENTS
-    assert {"note", "tip", "important", "warning", "caution"} <= BLOCK_ELEMENTS
-    assert set(DROPPED) <= BLOCK_ELEMENTS
+    assert not RENDER_INLINE_ELEMENTS & RENDER_BLOCK_ELEMENTS
+    assert set(VERBATIM) <= RENDER_BLOCK_ELEMENTS
+    assert {"note", "tip", "important", "warning", "caution"} <= RENDER_BLOCK_ELEMENTS
+    assert set(DROPPED) <= RENDER_BLOCK_ELEMENTS
 
 
 def test_every_dispatched_name_renders_without_raising() -> None:
-    for name in sorted(INLINE_ELEMENTS | BLOCK_ELEMENTS):
+    for name in sorted(RENDER_INLINE_ELEMENTS | RENDER_BLOCK_ELEMENTS):
         element = _first(f"<{name}><para>Invented <emphasis>text</emphasis>.</para></{name}>")
         for result in (
             render_block(element, RESOLVER),
@@ -1768,8 +2032,8 @@ def test_every_dispatched_name_renders_without_raising() -> None:
 
 def test_public_names() -> None:
     assert sorted(render.__all__) == [
-        "BLOCK_ELEMENTS",
-        "INLINE_ELEMENTS",
+        "RENDER_BLOCK_ELEMENTS",
+        "RENDER_INLINE_ELEMENTS",
         "RenderOptions",
         "math_to_text",
         "render_block",
@@ -1780,3 +2044,20 @@ def test_public_names() -> None:
     ]
     assert all(hasattr(render, name) for name in render.__all__)
     assert render.RenderOptions is RenderOptions
+
+
+def test_the_package_exports_both_dispatch_tables_and_one_block_set() -> None:
+    """The renderer's dispatch tables and the block-level text set of ``xmlutil`` are
+    different sets with different names."""
+    package = dicom_docs_mcp.docbook
+    assert package.RENDER_INLINE_ELEMENTS is RENDER_INLINE_ELEMENTS
+    assert package.RENDER_BLOCK_ELEMENTS is RENDER_BLOCK_ELEMENTS
+    assert "RENDER_BLOCK_ELEMENTS" in package.__all__
+    assert "RENDER_INLINE_ELEMENTS" in package.__all__
+    assert not hasattr(render, "INLINE_ELEMENTS")
+    assert not hasattr(render, "BLOCK_ELEMENTS")
+    assert package.BLOCK_ELEMENTS == xmlutil.BLOCK_ELEMENTS
+    assert package.BLOCK_ELEMENTS is not RENDER_BLOCK_ELEMENTS
+    assert {"para", "note", "td"} <= package.BLOCK_ELEMENTS
+    assert {"anchor", "remark"} <= RENDER_BLOCK_ELEMENTS - package.BLOCK_ELEMENTS
+    assert {"td", "tr"} <= package.BLOCK_ELEMENTS - RENDER_BLOCK_ELEMENTS

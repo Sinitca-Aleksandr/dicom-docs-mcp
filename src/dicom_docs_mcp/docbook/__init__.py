@@ -3,12 +3,17 @@
 :func:`iter_sections` streams a part file into :class:`SectionContent` values and reports
 every ``xml:id``; :func:`parse_table` normalizes the HTML-model tables into span-expanded
 grids; :func:`render_blocks`, :func:`render_table_markdown` and :func:`math_to_text` turn
-them into Markdown, with references formatted through a :class:`LinkResolver`. The modules
-pass markup they do not know through untouched; only broken XML
-(``lxml.etree.XMLSyntaxError``) and I/O errors propagate to the caller.
+them into Markdown. References take their text from a :class:`LinkResolver`
+(:meth:`LinkResolver.resolve_xref`, :meth:`LinkResolver.resolve_olink`), and a ``link``
+element becomes a hyperlink when :meth:`LinkResolver.resolve_link` gives a URL. The reader
+and the table normalizer keep markup as it is; the renderer writes the elements it knows as
+Markdown and anything else as the text of its content, so unknown markup never raises.
+Errors are not swallowed: broken XML (``lxml.etree.XMLSyntaxError``), I/O errors and the
+exceptions of a resolver or callback reach the caller.
 
-:data:`BLOCK_ELEMENTS` is the block-level text set of :mod:`.xmlutil`; the dispatch tables of
-the renderer are ``render.INLINE_ELEMENTS`` and ``render.BLOCK_ELEMENTS``.
+:data:`BLOCK_ELEMENTS` is the block-level text set of :mod:`.xmlutil`;
+:data:`RENDER_INLINE_ELEMENTS` and :data:`RENDER_BLOCK_ELEMENTS` are the dispatch tables of
+the renderer.
 """
 
 from __future__ import annotations
@@ -34,6 +39,8 @@ from dicom_docs_mcp.docbook.reader import (
     read_book_info,
 )
 from dicom_docs_mcp.docbook.render import (
+    RENDER_BLOCK_ELEMENTS,
+    RENDER_INLINE_ELEMENTS,
     RenderOptions,
     math_to_text,
     render_block,
@@ -84,6 +91,8 @@ __all__ = [
     "MAX_COL_SPAN",
     "MATHML_NS",
     "PARSER_OPTIONS",
+    "RENDER_BLOCK_ELEMENTS",
+    "RENDER_INLINE_ELEMENTS",
     "ROW_GROUP_ELEMENTS",
     "SECTION_ELEMENTS",
     "TABLE_ELEMENTS",
