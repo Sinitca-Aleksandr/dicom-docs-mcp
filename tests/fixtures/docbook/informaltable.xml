@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<book xmlns="http://docbook.org/ns/docbook" label="PS3.99" version="5.0" xml:id="PS3.99">
+  <title>PS3.99</title>
+  <subtitle>DICOM PS3.99 2026z - Synthetic Data Structures</subtitle>
+  <chapter label="5" status="1" xml:id="chapter_5">
+    <title>Synthetic Data Structures and Encoding</title>
+    <section label="5.1" status="2" xml:id="sect_5.1">
+      <title>An Invented Section With an Informal Table</title>
+      <para>An informal table follows. It has neither a caption nor an identifier.</para>
+      <informaltable frame="box" rules="all">
+        <thead>
+          <tr><th>Key</th><th>Meaning</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><para>first</para></td>
+            <td><para>Meaning of the first invented key.</para></td>
+          </tr>
+          <tr>
+            <td><para>second</para></td>
+            <td><para>Meaning of the second invented key.</para></td>
+          </tr>
+        </tbody>
+      </informaltable>
+    </section>
+  </chapter>
+</book>

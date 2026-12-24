@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<book xmlns="http://docbook.org/ns/docbook" label="PS3.99" version="5.0" xml:id="PS3.99">
+  <title>PS3.99</title>
+  <subtitle>DICOM PS3.99 2026z - Synthetic Information Object Definitions</subtitle>
+  <chapter label="A" status="1" xml:id="chapter_A">
+    <title>Synthetic Composite IODs</title>
+    <section label="A.1" status="2" xml:id="sect_A.1">
+      <title>Sample Image IOD</title>
+      <section label="A.1.1" status="3" xml:id="sect_A.1.1">
+        <title>Sample Image IOD Modules</title>
+        <para xml:id="para_A.1.1-1">The Sample Image IOD uses the modules listed in <xref linkend="table_A.1-1" xrefstyle="select: label quotedtitle"/>. Every module name below is invented.</para>
+        <table frame="box" label="A.1-1" rules="all" xml:id="table_A.1-1">
+          <caption>Sample Image IOD Modules</caption>
+          <thead>
+            <tr>
+              <th><para>IE</para></th>
+              <th><para>Module</para></th>
+              <th><para>Reference</para></th>
+              <th><para>Usage</para></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td rowspan="26" valign="top"><para>Sample Image</para></td>
+              <td valign="top"><para>Invented Module 01</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.1" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 02</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.2" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 03</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.3" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>U</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 04</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.4" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 05</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.5" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 06</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.6" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>U</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 07</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.7" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 08</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.8" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 09</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.9" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>U</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 10</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.10" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 11</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.11" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 12</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.12" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>U</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 13</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.13" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 14</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.14" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 15</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.15" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>U</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 16</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.16" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 17</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.17" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 18</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.18" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>U</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 19</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.19" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 20</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.20" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 21</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.21" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>U</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 22</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.22" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 23</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.23" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 24</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.24" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>U</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 25</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.25" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td valign="top"><para>Invented Module 26</para></td>
+              <td valign="top"><para><xref linkend="sect_C.1.26" xrefstyle="select: labelnumber"/></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+            <tr>
+              <td colspan="3"><para><emphasis role="italic">&gt;Include <xref linkend="table_10-1" xrefstyle="select: label quotedtitle"/></emphasis></para></td>
+              <td valign="top"><para>M</para></td>
+            </tr>
+          </tbody>
+        </table>
+        <table frame="all" label="A.1-2" rules="all" xml:id="table_A.1-2">
+          <caption>Sample Frame Content Macro Attributes</caption>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Tag</th>
+              <th>Type</th>
+              <th>Description</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><para>Content Sequence</para></td>
+              <td><para>(0099,A730)</para></td>
+              <td><para>1</para></td>
+              <td>
+                <para>First paragraph of a cell with two paragraphs.</para>
+                <para>Second paragraph of the cell.</para>
+              </td>
+            </tr>
+            <tr>
+              <td><para>Linked Value</para></td>
+              <td><para><link linkend="sect_CODE_1">12345</link></para></td>
+              <td><para>2</para></td>
+              <td><para/></td>
+            </tr>
+            <tr>
+              <td><para>Empty Cell</para></td>
+              <td/>
+              <td><para>3</para></td>
+              <td><para/></td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+    </section>
+  </chapter>
+</book>

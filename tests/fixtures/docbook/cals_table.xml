@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<book xmlns="http://docbook.org/ns/docbook" label="PS3.99" version="5.0" xml:id="PS3.99">
+  <title>PS3.99</title>
+  <subtitle>DICOM PS3.99 2026z - Synthetic Media Storage</subtitle>
+  <chapter label="7" status="1" xml:id="chapter_7">
+    <title>Synthetic File Format</title>
+    <table frame="all" xml:id="table_7-1" label="7-1">
+      <title>Synthetic File Meta Elements in the CALS Model</title>
+      <tgroup cols="2" align="left" colsep="1" rowsep="1">
+        <colspec colname="c1" colnum="1" colwidth="1*"/>
+        <colspec colname="c2" colnum="2" colwidth="3*"/>
+        <thead>
+          <row><entry>Key</entry><entry>Value</entry></row>
+        </thead>
+        <tbody>
+          <row><entry>Alpha</entry><entry>One</entry></row>
+          <row><entry>Beta</entry><entry>Two</entry></row>
+        </tbody>
+      </tgroup>
+    </table>
+    <informaltable frame="all">
+      <tgroup cols="1">
+        <colspec colname="only" colwidth="1*"/>
+        <spanspec namest="only" nameend="only" spanname="wide"/>
+        <tbody>
+          <row><entry>Single</entry></row>
+        </tbody>
+      </tgroup>
+    </informaltable>
+    <table frame="all" xml:id="table_7-2" label="7-2">
+      <caption>Mixed Model</caption>
+      <thead>
+        <row><entry>Key</entry></row>
+      </thead>
+      <tbody>
+        <tr><td><para>Value</para></td></tr>
+      </tbody>
+    </table>
+  </chapter>
+</book>

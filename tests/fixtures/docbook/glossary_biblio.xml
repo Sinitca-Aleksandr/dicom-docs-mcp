@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<book xmlns="http://docbook.org/ns/docbook" label="PS3.99" version="5.0" xml:id="PS3.99">
+  <title>PS3.99</title>
+  <subtitle>DICOM PS3.99 2026z - Synthetic Definitions</subtitle>
+  <chapter label="3" status="1" xml:id="chapter_3">
+    <title>Synthetic Definitions</title>
+    <para xml:id="para_00000000-0000-4000-8000-000000000401">The glossary and the bibliography follow the chapters.</para>
+  </chapter>
+  <glossary xml:id="glossary_1">
+    <title>Glossary of Invented Terms</title>
+    <glossentry xml:id="gloss_1">
+      <glossterm>Invented Term</glossterm>
+      <glossdef>
+        <para>An invented definition of the invented term.</para>
+      </glossdef>
+    </glossentry>
+  </glossary>
+  <bibliography xml:id="bibliography_1">
+    <title>References to Invented Works</title>
+    <biblioentry xml:id="biblio_1-1">
+      <title>An Invented Reference</title>
+      <publisher><publishername>Invented Publisher</publishername></publisher>
+    </biblioentry>
+  </bibliography>
+</book>
