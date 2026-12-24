@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import pickle
 import tomllib
+import traceback
 from collections.abc import Callable, Mapping
 from dataclasses import FrozenInstanceError
 from pathlib import Path
@@ -13,7 +15,8 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr, ValidationError
-from pydantic_settings import PydanticBaseSettingsSource
+from pydantic_core import ErrorDetails
+from pydantic_settings import EnvSettingsSource, PydanticBaseSettingsSource, SettingsConfigDict
 
 from dicom_docs_mcp.config import (
     ENV_NESTED_DELIMITER,
@@ -22,6 +25,9 @@ from dicom_docs_mcp.config import (
     ConfigError,
     ConfigErrorCode,
     LoadedConfig,
+    OpenAICompatibleSettings,
+    _described,
+    _MappingEnvSettingsSource,
     load_config,
     nest_overrides,
     setting_keys,
@@ -260,6 +266,19 @@ def _get(settings: AppSettings, key: str) -> Any:
     return value.get_secret_value() if isinstance(value, SecretStr) else value
 
 
+API_KEY = "embedding.openai_compatible.api_key"
+
+
+def _secret_is(settings: AppSettings, expected: str) -> bool:
+    """Compare the API key with ``expected`` without showing the key in a failure message."""
+    return _get(settings, API_KEY) == expected
+
+
+def _has_defaults_elsewhere(settings: AppSettings, changed: set[str]) -> bool:
+    """Tell whether every setting outside ``changed`` still has its built-in default."""
+    return all(_get(settings, key) == default for key, default in DEFAULTS if key not in changed)
+
+
 def _at(data: Mapping[str, Any], key: str) -> Any:
     value: Any = data
     for part in key.split("."):
@@ -413,6 +432,32 @@ def test_cli_overrides_beat_the_environment_and_the_file(tmp_path: Path) -> None
     assert loaded.config_path == tmp_path / CONFIG_FILE_NAME
 
 
+def test_list_and_secret_take_the_value_of_the_highest_source(tmp_path: Path) -> None:
+    """``index.parts`` and ``api_key`` set by the file, then the environment, then an override."""
+    _write(
+        tmp_path,
+        '[index]\nparts = ["PS3.17"]\n\n[embedding.openai_compatible]\napi_key = "sk-from-file"\n',
+    )
+    env = {
+        "DICOM_DOCS_INDEX__PARTS": "6",
+        "DICOM_DOCS_EMBEDDING__OPENAI_COMPATIBLE__API_KEY": "sk-from-env",
+    }
+    overrides: dict[str, Any] = {API_KEY: "sk-from-cli", "index.parts": ["3"]}
+
+    from_file = _load(tmp_path).settings
+    assert from_file.index.parts == ["PS3.17"]
+    assert _secret_is(from_file, "sk-from-file")
+
+    from_env = _load(tmp_path, env=env).settings
+    assert from_env.index.parts == ["PS3.06"]
+    assert _secret_is(from_env, "sk-from-env")
+
+    from_override = _load(tmp_path, overrides, env=env).settings
+    assert from_override.index.parts == ["PS3.03"]
+    assert _secret_is(from_override, "sk-from-cli")
+    assert _has_defaults_elsewhere(from_override, {API_KEY, "index.parts"})
+
+
 @pytest.mark.parametrize(
     ("overrides", "expected"),
     [
@@ -489,14 +534,108 @@ def test_list_values_from_the_environment_are_csv_or_json(
     assert settings.index.parts == expected
 
 
-def test_unknown_environment_variables_are_ignored(tmp_path: Path) -> None:
+def test_environment_variables_of_other_names_are_ignored(tmp_path: Path) -> None:
+    """Reserved names and names without the prefix never reach the settings."""
     env = {
         "DICOM_DOCS_TEST_NETWORK": "1",
-        "DICOM_DOCS_NOPE": "1",
-        "DICOM_DOCS_NOPE__X": "1",
+        "dicom_docs_test_network": "1",
         "DICOM_DOCS": "1",
+        "DICOM_DOC_SERVER__PORT": "1",
+        "SERVER__PORT": "1",
     }
     assert _load(tmp_path, env=env).settings == _load(tmp_path).settings
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "DICOM_DOCS_NOPE",
+        "DICOM_DOCS_NOPE__X",
+        "DICOM_DOCS_SERVR__PORT",
+        "dicom_docs_servr__port",
+        "DICOM_DOCS_",
+    ],
+    ids=repr,
+)
+def test_environment_variable_of_an_unknown_section_is_rejected(name: str, tmp_path: Path) -> None:
+    """pydantic-settings ignores such a variable; the same typo in the file is an error."""
+    error = _error(lambda: _load(tmp_path, env={name: "sk-secret-value-0123456789"}))
+    assert error.code is ConfigErrorCode.UNKNOWN_KEY
+    assert (error.path, error.line) == (None, None)
+    assert f"Unknown settings variable {name}:" in error.message
+    assert (
+        "Valid sections: source, storage, embedding, index, search, update, server" in error.message
+    )
+    assert "DICOM_DOCS_<SECTION>__<KEY>" in error.message
+    assert "sk-secret-value" not in error.message
+
+
+def test_unknown_section_in_a_variable_gets_the_closest_section(tmp_path: Path) -> None:
+    env = {
+        "DICOM_DOCS_SERVR__PORT": "1",
+        "DICOM_DOCS_STORAG__CACHE_DIR": "x",
+        "DICOM_DOCS_ZZZ": "1",
+    }
+    error = _error(lambda: _load(tmp_path, env=env))
+    assert error.code is ConfigErrorCode.UNKNOWN_KEY
+    assert error.message.count("Unknown settings variable") == 3
+    assert 'DICOM_DOCS_SERVR__PORT: "SERVR" is not a section.' in error.message
+    assert 'DICOM_DOCS_STORAG__CACHE_DIR: "STORAG" is not a section.' in error.message
+    assert 'DICOM_DOCS_ZZZ: "ZZZ" is not a section. Valid sections' in error.message
+    assert 'Did you mean "server"?' in error.message
+    assert 'Did you mean "storage"?' in error.message
+    assert error.message.count("Did you mean") == 2
+
+
+def test_unknown_section_is_reported_before_any_other_problem(tmp_path: Path) -> None:
+    _write(tmp_path, "[server]\nport = 70000\n")
+    env = {"DICOM_DOCS_SERVR__PORT": "1", "DICOM_DOCS_SEARCH__RRF_K": "0"}
+    error = _error(lambda: _load(tmp_path, {"server.prot": 1}, env=env))
+    assert error.code is ConfigErrorCode.UNKNOWN_KEY
+    assert "DICOM_DOCS_SERVR__PORT" in error.message
+
+
+def test_empty_environment_value_is_a_value_and_overrides_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``DICOM_DOCS_EMBEDDING__OPENAI_COMPATIBLE__API_KEY=`` blanks a key set in the file."""
+    text = '[index]\nparts = ["3"]\n\n[embedding.openai_compatible]\napi_key = "sk-from-file"\n'
+    _write(tmp_path, text)
+    variables = {
+        "DICOM_DOCS_EMBEDDING__OPENAI_COMPATIBLE__API_KEY": "",
+        "DICOM_DOCS_INDEX__PARTS": "",
+        "DICOM_DOCS_SERVER__HOST": "",
+    }
+    loaded = _load(tmp_path, env=variables).settings
+    assert not _secret_is(loaded, "sk-from-file")
+    assert _secret_is(loaded, "")
+    assert loaded.index.parts == []
+    assert loaded.server.host == ""
+    for name, value in {**_isolated_env(tmp_path), **variables}.items():
+        monkeypatch.setenv(name, value)
+    assert loaded == AppSettings()
+
+
+def test_env_parse_none_str_is_not_configured() -> None:
+    """The environment source of the loader does not replicate it; no setting is optional."""
+    assert AppSettings.model_config.get("env_parse_none_str") is None
+
+
+def test_injected_environment_is_filtered_like_the_process_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``env_ignore_empty`` of the settings class must apply to an injected mapping as well."""
+
+    class NoEmpty(AppSettings):
+        model_config = SettingsConfigDict(env_ignore_empty=True)
+
+    variables = {"DICOM_DOCS_SERVER__PORT": "9001", "DICOM_DOCS_SERVER__HOST": ""}
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    injected = _MappingEnvSettingsSource(NoEmpty, dict(os.environ))()
+    direct = EnvSettingsSource(NoEmpty)()
+    assert injected == direct
+    assert direct["server"] == {"port": "9001"}
 
 
 def test_misspelled_nested_environment_key_is_rejected(tmp_path: Path) -> None:
@@ -509,9 +648,14 @@ def test_misspelled_nested_environment_key_is_rejected(tmp_path: Path) -> None:
 
 
 def test_value_of_an_unknown_environment_key_is_never_echoed(tmp_path: Path) -> None:
-    """A misspelled name next to a secret field usually carries the secret itself."""
+    """A misspelled name next to a secret field usually carries the secret itself.
+
+    The value is hidden in the message, in the chained exception and in the rendering pydantic
+    gives a ``ValidationError`` on its own.
+    """
+    secret = "sk-misspelled-secret-0123456789"
     env = {
-        "DICOM_DOCS_EMBEDDING__OPENAI_COMPATIBLE__APIKEY": "sk-misspelled-secret-0123456789",
+        "DICOM_DOCS_EMBEDDING__OPENAI_COMPATIBLE__APIKEY": secret,
         "DICOM_DOCS_EMBEDDING__OPENAI_COMPATIBLE__API_KEY": "sk-real-secret-9876543210",
     }
     error = _error(lambda: _load(tmp_path, env=env))
@@ -520,6 +664,19 @@ def test_value_of_an_unknown_environment_key_is_never_echoed(tmp_path: Path) -> 
     assert "environment variable DICOM_DOCS_EMBEDDING__OPENAI_COMPATIBLE__APIKEY" in error.message
     assert "valid keys in [embedding.openai_compatible]" in error.message
     assert "secret" not in error.message
+    assert error.__cause__ is None
+    assert secret not in "".join(traceback.format_exception(error))
+    rejected = error.__context__
+    assert isinstance(rejected, ValidationError)
+    assert secret not in str(rejected) + repr(rejected)
+    settings_values: dict[str, Any] = {"embedding": {"openai_compatible": {"apikey": secret}}}
+    with pytest.raises(ValidationError) as info:
+        AppSettings(**settings_values)
+    assert secret not in str(info.value) + repr(info.value)
+    section_values: dict[str, Any] = {"apikey": secret}
+    with pytest.raises(ValidationError) as info:
+        OpenAICompatibleSettings(**section_values)
+    assert secret not in str(info.value) + repr(info.value)
 
 
 def test_injected_environment_replaces_os_environ(
@@ -622,7 +779,9 @@ def test_invalid_toml_at_the_end_of_the_file_has_no_line(tmp_path: Path) -> None
     error = _error(lambda: _load_file(tmp_path, file))
     assert error.code is ConfigErrorCode.INVALID_TOML
     assert error.path == file
+    assert error.line is None
     assert "not valid TOML" in error.message
+    assert "at line" not in error.message
 
 
 def test_non_utf8_toml_is_rejected(tmp_path: Path) -> None:
@@ -843,7 +1002,38 @@ def test_urls_lose_their_trailing_slash(tmp_path: Path) -> None:
 def test_invalid_json_in_the_environment_is_a_config_error(tmp_path: Path) -> None:
     error = _error(lambda: _load(tmp_path, env={"DICOM_DOCS_EMBEDDING": "{not json"}))
     assert error.code is ConfigErrorCode.VALIDATION
-    assert "DICOM_DOCS_EMBEDDING" in error.message
+    assert (error.path, error.line) == (None, None)
+    assert "environment variable DICOM_DOCS_EMBEDDING: " in error.message
+    assert "Expecting" in error.message
+    assert "{not json" not in error.message
+
+
+def test_json_error_names_the_nested_variable_and_no_file(tmp_path: Path) -> None:
+    """pydantic-settings blames the section; the file has no part in the value of a variable."""
+    file = _write(tmp_path, "[server]\nport = 1\n")
+    error = _error(
+        lambda: _load_file(tmp_path, file, env={"DICOM_DOCS_EMBEDDING__LOCAL": "{not json"})
+    )
+    assert error.code is ConfigErrorCode.VALIDATION
+    assert (error.path, error.line) == (None, None)
+    assert "environment variable DICOM_DOCS_EMBEDDING__LOCAL: " in error.message
+    assert "DICOM_DOCS_EMBEDDING:" not in error.message
+
+
+def test_validation_error_names_the_variable_that_exists(tmp_path: Path) -> None:
+    """A section given as JSON comes from one variable, not from ``<SECTION>__<KEY>``."""
+    env = {
+        "DICOM_DOCS_SERVER__PORT": "x",
+        "DICOM_DOCS_SERVER": '{"host": 5}',
+        "dicom_docs_search": '{"rrf_k": 0}',
+    }
+    error = _error(lambda: _load(tmp_path, env=env))
+    assert error.code is ConfigErrorCode.VALIDATION
+    assert "server.host = 5 (environment variable DICOM_DOCS_SERVER)" in error.message
+    assert "server.port = 'x' (environment variable DICOM_DOCS_SERVER__PORT)" in error.message
+    assert "search.rrf_k = 0 (environment variable dicom_docs_search)" in error.message
+    assert "DICOM_DOCS_SERVER__HOST" not in error.message
+    assert "DICOM_DOCS_SEARCH__RRF_K" not in error.message
 
 
 def test_part_ids_are_canonical(tmp_path: Path) -> None:
@@ -921,10 +1111,36 @@ def test_redacted_is_a_fresh_json_ready_dict(tmp_path: Path) -> None:
 
 
 def test_validation_errors_do_not_echo_secrets(tmp_path: Path) -> None:
-    error = _error(lambda: _load(tmp_path, {"server.auth_token": 12345}))
+    token = 12345
+    error = _error(lambda: _load(tmp_path, {"server.auth_token": token}))
     assert error.code is ConfigErrorCode.VALIDATION
     assert "12345" not in error.message
     assert "***" in error.message
+    assert error.__cause__ is None
+    assert "12345" not in "".join(traceback.format_exception(error))
+
+
+def test_validation_message_masks_the_secrets_inside_a_section() -> None:
+    """An error on a whole section echoes the section as a mapping; its secrets stay masked."""
+    secret = "sk-inside-a-section-0123456789"
+    section: ErrorDetails = {
+        "type": "value_error",
+        "loc": ("embedding", "openai_compatible"),
+        "input": {"api_key": secret, "model": "m"},
+        "msg": "Value error, broken section",
+    }
+    line = _described(section, ("embedding", "openai_compatible"))
+    assert secret not in line
+    assert "embedding.openai_compatible = {'api_key': '***', 'model': 'm'}" == line
+    whole: ErrorDetails = {
+        "type": "value_error",
+        "loc": (),
+        "input": {"embedding": {"openai_compatible": {"api_key": secret}}, "index": {}},
+        "msg": "Value error, broken settings",
+    }
+    rendered = _described(whole, ())
+    assert secret not in rendered
+    assert "'api_key': '***'" in rendered
 
 
 # ---------------------------------------------------------------- helpers and types

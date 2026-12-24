@@ -69,9 +69,21 @@ def test_resolve_path_defaults_to_the_cwd_and_accepts_a_relative_base(
     assert resolve_path("x", Path("cfg")) == tmp_path / "cfg" / "x"
 
 
-def test_resolve_path_needs_no_filesystem_access(tmp_path: Path) -> None:
+def test_resolve_path_needs_no_filesystem_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A base directory that does not exist is fine: nothing is probed on disk."""
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("resolve_path touched the filesystem")
+
+    monkeypatch.setattr(os, "stat", forbidden)
+    monkeypatch.setattr(os, "lstat", forbidden)
+    monkeypatch.setattr(os, "getcwd", forbidden)
+    monkeypatch.setattr(Path, "home", forbidden)
     missing = tmp_path / "does-not-exist" / "x"
     assert resolve_path("x", missing) == missing / "x"
+    assert resolve_path(str(missing / "y"), missing) == missing / "y"
 
 
 def test_user_config_file_uses_appdata_on_windows() -> None:
@@ -190,10 +202,14 @@ def test_find_config_file_rejects_an_empty_environment_path(value: str, tmp_path
     assert CONFIG_ENV_VAR in error.message
 
 
-def test_environment_path_wins_over_a_missing_explicit_path(tmp_path: Path) -> None:
+def test_environment_path_does_not_rescue_a_missing_explicit_path(tmp_path: Path) -> None:
+    """The explicit path is checked first; a usable ``$DICOM_DOCS_MCP_CONFIG`` cannot replace it."""
     from_env = _write(tmp_path / "from-env.toml")
-    with pytest.raises(ConfigError):
-        find_config_file(tmp_path / "missing.toml", {CONFIG_ENV_VAR: str(from_env)}, tmp_path)
+    missing = tmp_path / "missing.toml"
+    error = _error(lambda: find_config_file(missing, {CONFIG_ENV_VAR: str(from_env)}, tmp_path))
+    assert error.code is ConfigErrorCode.FILE_NOT_FOUND
+    assert error.path == missing
+    assert "given by the command line" in error.message
 
 
 def test_find_config_file_reads_os_environ_and_the_cwd_by_default(

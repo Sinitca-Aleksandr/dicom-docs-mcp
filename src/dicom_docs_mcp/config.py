@@ -7,9 +7,11 @@ CLI ``overrides`` (dotted keys such as ``"embedding.provider"``) → environment
 ``DICOM_DOCS_<SECTION>__<KEY>`` → the TOML document. The sources are merged field by field, so an
 environment variable never discards the other keys of its section, and the model defaults fill
 what no source sets. A list read from the environment (``DICOM_DOCS_INDEX__PARTS``) is
-comma-separated or a JSON array. Every failure raises :class:`ConfigError` with an actionable
-message. Secrets (``api_key``, ``auth_token``) are ``SecretStr`` values that never appear in
-``repr``, ``str``, validation messages or :meth:`AppSettings.redacted`.
+comma-separated or a JSON array; an empty variable is a value and overrides the file; a
+settings variable whose first segment is not a section is rejected like an unknown key of the
+file. Every failure raises :class:`ConfigError` with an actionable message. Secrets
+(``api_key``, ``auth_token``) are ``SecretStr`` values that never appear in ``repr``, ``str``,
+validation messages or :meth:`AppSettings.redacted`.
 """
 
 from __future__ import annotations
@@ -56,7 +58,7 @@ from dicom_docs_mcp.constants import (
     DEFAULT_SOURCE_BASE_URL,
 )
 from dicom_docs_mcp.domain import PartParseError, parse_part
-from dicom_docs_mcp.paths import find_config_file, resolve_path
+from dicom_docs_mcp.paths import CONFIG_ENV_VAR, find_config_file, resolve_path
 
 __all__ = [
     "ENV_NESTED_DELIMITER",
@@ -80,10 +82,20 @@ __all__ = [
 ]
 
 ENV_PREFIX: Final = "DICOM_DOCS_"
-"""Prefix of every settings variable; variables of other names are ignored."""
+"""Prefix of every settings variable: ``DICOM_DOCS_<SECTION>__<KEY>``.
+
+A variable with this prefix whose first segment is not a section is rejected, except the
+reserved ``DICOM_DOCS_MCP_CONFIG`` (names the file) and ``DICOM_DOCS_TEST_NETWORK`` (test suite).
+Variables without the prefix are ignored.
+"""
 
 ENV_NESTED_DELIMITER: Final = "__"
 """Separates the section and the key: ``DICOM_DOCS_EMBEDDING__PROVIDER``."""
+
+_RESERVED_ENV_NAMES: Final[frozenset[str]] = frozenset(
+    name.lower() for name in (CONFIG_ENV_VAR, "DICOM_DOCS_TEST_NETWORK")
+)
+"""Variables with the prefix that are not settings: the file selector and the test-suite switch."""
 
 REDACTED: Final = "***"
 """Replacement of a configured secret in :meth:`AppSettings.redacted`."""
@@ -153,7 +165,8 @@ class ConfigErrorCode(StrEnum):
     """The configuration file is not UTF-8 TOML."""
 
     UNKNOWN_KEY = "UNKNOWN_KEY"
-    """The file declares a section or key that no settings model has."""
+    """A section or key that no settings model has: in the file, or as the first segment of a
+    settings variable name."""
 
     INVALID_OVERRIDE = "INVALID_OVERRIDE"
     """A CLI override does not name a setting."""
@@ -199,7 +212,12 @@ class ConfigError(ValueError):
 class _SectionModel(BaseModel):
     """Base class of the settings sections: every key must be declared; values never change."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, validate_default=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+        hide_input_in_errors=True,
+    )
 
 
 class SourceSettings(_SectionModel):
@@ -266,7 +284,10 @@ class OpenAICompatibleSettings(_SectionModel):
     """Model name of the remote service."""
 
     api_key: SecretStr = SecretStr("")
-    """Bearer token; prefer the environment variable over the file."""
+    """Bearer token; prefer the environment variable over the file.
+
+    An empty variable is a value: it blanks a key set in the file.
+    """
 
     dimensions: int = Field(default=0, ge=0)
     """Vector dimension; ``0`` is the model default."""
@@ -275,7 +296,7 @@ class OpenAICompatibleSettings(_SectionModel):
     """Largest number of texts in one request."""
 
     max_batch_tokens: int = Field(default=240000, ge=1000)
-    """Largest number of tokens in one request."""
+    """Largest number of tokens in one request; ``1000`` or more."""
 
     @field_validator("base_url")
     @classmethod
@@ -304,7 +325,7 @@ class IndexSettings(_SectionModel):
     """Token budget of a chunk; ``0`` means 0.85 × the model window."""
 
     chunk_overlap_pct: int = Field(default=12, ge=0, le=50)
-    """Share of a chunk repeated by the next one, in percent."""
+    """Share of a chunk repeated by the next one, in percent; ``0`` to ``50``."""
 
     embed_codes: bool = False
     """Embed the single codes of PS3.16 (100k+ short rows)."""
@@ -437,7 +458,9 @@ class AppSettings(BaseSettings):
     """Every setting of plan §5.10 with its built-in default.
 
     :func:`load_config` builds it from the defaults, the TOML file, the environment and CLI
-    overrides; constructed directly it reads the defaults and the process environment.
+    overrides; constructed directly it reads the defaults and the process environment. A
+    validation error never renders the rejected input, which may hold a secret; the message of
+    :class:`ConfigError` names the field and masks the input instead.
     """
 
     model_config = SettingsConfigDict(
@@ -445,6 +468,7 @@ class AppSettings(BaseSettings):
         env_nested_delimiter=ENV_NESTED_DELIMITER,
         extra="forbid",
         frozen=True,
+        hide_input_in_errors=True,
     )
 
     source: SourceSettings = SourceSettings()
@@ -605,16 +629,21 @@ def load_config(
     ``overrides`` maps dotted setting keys (:func:`setting_keys`) to values and takes priority
     over everything. ``env`` defaults to ``os.environ`` and ``cwd`` to the current working
     directory. Relative directories resolve against the directory of the TOML file, else ``cwd``.
+    Unknown keys are rejected in the file, in ``overrides`` and as the first segment of a settings
+    variable (:data:`ENV_PREFIX`).
 
     Raises:
         ConfigError: ``FILE_NOT_FOUND`` (a named file is missing), ``UNREADABLE_FILE``,
-            ``INVALID_TOML``, ``UNKNOWN_KEY``, ``INVALID_OVERRIDE`` or ``VALIDATION``.
+            ``INVALID_TOML``, ``UNKNOWN_KEY``, ``INVALID_OVERRIDE`` or ``VALIDATION``. The pydantic
+            error behind a ``VALIDATION`` failure is not chained: its rendering would print the
+            rejected input.
     """
     environ = os.environ if env is None else env
     here = resolve_path(".", cwd)
     config_path = find_config_file(path, environ, here)
     document = _read_toml(config_path)
     _check_unknown_keys(document, config_path)
+    _check_env_names(environ)
     cli_values = nest_overrides(overrides)
     env_source = _MappingEnvSettingsSource(AppSettings, environ)
     sources = AppSettings.settings_customise_sources(
@@ -626,9 +655,10 @@ def load_config(
     try:
         settings = AppSettings.from_sources(sources)
     except ValidationError as exc:
-        raise _validation_error(exc, cli_values, env_source(), document, config_path) from exc
+        error = _validation_error(exc, cli_values, environ, env_source(), document, config_path)
+        raise error from None
     except SettingsError as exc:
-        raise _env_value_error(exc, config_path) from exc
+        raise _env_value_error(exc, environ, env_source.decoding) from exc
     base_dir = here if config_path is None else config_path.parent
     return LoadedConfig(settings, config_path, base_dir)
 
@@ -682,12 +712,29 @@ class _DocumentSource(PydanticBaseSettingsSource):
 class _MappingEnvSettingsSource(EnvSettingsSource):
     """``EnvSettingsSource`` that reads the given mapping instead of ``os.environ``.
 
-    ``env_vars``, the public mapping the source reads from, is replaced after construction.
+    ``env_vars``, the public mapping the source reads from, is replaced after construction. Its
+    names are keyed and its values filtered with the source's own ``case_sensitive`` and
+    ``env_ignore_empty`` settings, exactly as pydantic-settings treats ``os.environ``: an empty
+    variable is a value and overrides the file. ``env_parse_none_str`` is not configured on
+    :class:`AppSettings` (no setting is optional) and is not replicated here.
+
+    ``decoding`` holds the last raw value handed to JSON decoding, so that a variable whose
+    value fails to decode can be named.
     """
 
     def __init__(self, settings_cls: type[BaseSettings], env_vars: Mapping[str, str]) -> None:
         super().__init__(settings_cls)
-        self.env_vars = {name.lower(): value for name, value in env_vars.items()}
+        self.decoding: str | None = None
+        self.env_vars = {
+            name if self.case_sensitive else name.lower(): value
+            for name, value in env_vars.items()
+            if not (self.env_ignore_empty and value == "")
+        }
+
+    def decode_complex_value(self, field_name: str, field: FieldInfo, value: Any) -> Any:
+        """Decode ``value`` as JSON after recording it in :attr:`decoding`."""
+        self.decoding = value
+        return super().decode_complex_value(field_name, field, value)
 
 
 def _redacted(model: BaseModel) -> dict[str, Any]:
@@ -794,6 +841,35 @@ def _check_unknown_keys(document: Mapping[str, Any], path: Path | None) -> None:
         raise ConfigError(ConfigErrorCode.UNKNOWN_KEY, "\n".join(problems), path=path)
 
 
+def _check_env_names(environ: Mapping[str, str]) -> None:
+    """Reject settings variables whose first segment is not a section.
+
+    pydantic-settings silently ignores such a variable (``DICOM_DOCS_SERVR__PORT``), while the
+    same typo in the file or in an override is an error. The message names the variable and the
+    closest section, never the value.
+    """
+    sections = {name.lower(): name for name in AppSettings.model_fields}
+    prefix = ENV_PREFIX.lower()
+    problems: list[str] = []
+    for name in environ:
+        lower = name.lower()
+        if not lower.startswith(prefix) or lower in _RESERVED_ENV_NAMES:
+            continue
+        shown = name[len(ENV_PREFIX) :].split(ENV_NESTED_DELIMITER, 1)[0]
+        if shown.lower() not in sections:
+            problems.append(
+                f'Unknown settings variable {name}: "{shown}" is not a section. '
+                f"Valid sections: {', '.join(sections.values())}{_hint(shown.lower(), sections)}"
+            )
+    if problems:
+        raise ConfigError(
+            ConfigErrorCode.UNKNOWN_KEY,
+            "\n".join(problems)
+            + f"\nSettings variables are named {ENV_PREFIX}<SECTION>{ENV_NESTED_DELIMITER}<KEY>, "
+            f"for example {ENV_PREFIX}SERVER{ENV_NESTED_DELIMITER}PORT.",
+        )
+
+
 def _text_parts(loc: tuple[int | str, ...]) -> tuple[str, ...]:
     return tuple(part for part in loc if isinstance(part, str))
 
@@ -867,6 +943,7 @@ def _model_at(parts: Sequence[str]) -> type[BaseModel]:
 def _validation_error(
     exc: ValidationError,
     cli_values: Mapping[str, Any],
+    environ: Mapping[str, str],
     env_values: Mapping[str, Any],
     document: Mapping[str, Any],
     config_path: Path | None,
@@ -874,13 +951,14 @@ def _validation_error(
     """Turn a pydantic ``ValidationError`` into one ``ConfigError`` naming every invalid value."""
     lines: list[str] = []
     from_file = False
+    variables = {name.lower(): name for name in environ}
     for error in exc.errors():
         parts = _text_parts(error["loc"])
         origin = "built-in default"
         if _has(cli_values, parts):
             origin = "command line override"
         elif _has(env_values, parts):
-            origin = f"environment variable {_env_name(parts)}"
+            origin = f"environment variable {_variable(variables, parts)}"
         elif config_path is not None and _has(document, parts):
             origin = f"configuration file {config_path}"
             from_file = True
@@ -898,28 +976,79 @@ def _env_name(parts: Sequence[str]) -> str:
     return ENV_PREFIX + ENV_NESTED_DELIMITER.join(part.upper() for part in parts)
 
 
+def _variable(variables: Mapping[str, str], parts: Sequence[str]) -> str:
+    """Return the settings variable that provides the value at ``parts``, as it is spelled.
+
+    ``variables`` maps each lower-cased variable name of the environment to its spelling. A
+    nested value may come from its own variable (``DICOM_DOCS_SERVER__PORT``) or from one holding
+    a whole section as JSON (``DICOM_DOCS_SERVER``): the longest name that exists is the one.
+    Without a match the dotted name spells the variable pydantic-settings would have read.
+    """
+    for depth in range(len(parts), 0, -1):
+        found = variables.get(_env_name(parts[:depth]).lower())
+        if found is not None:
+            return found
+    return _env_name(parts)
+
+
 def _described(error: ErrorDetails, parts: tuple[str, ...]) -> str:
     """Name the invalid field and echo its value, unless the value must not be shown.
 
-    A secret is masked. The value of an unknown key is left out altogether: a misspelled name
-    such as ``DICOM_DOCS_EMBEDDING__OPENAI_COMPATIBLE__APIKEY`` usually carries a secret.
+    A secret is masked, also inside a section that is echoed as a whole. The value of an unknown
+    key is left out altogether: a misspelled name such as
+    ``DICOM_DOCS_EMBEDDING__OPENAI_COMPATIBLE__APIKEY`` usually carries a secret.
     """
     key = _dotted(error["loc"])
     if error["type"] == "extra_forbidden":
         return key
-    shown = REDACTED if _is_secret(parts) else _short(repr(error.get("input")))
+    value = error.get("input")
+    shown = REDACTED if _is_secret(parts) else _short(repr(_masked(value, _model_at(parts))))
     return f"{key} = {shown}"
 
 
-def _env_value_error(exc: SettingsError, config_path: Path | None) -> ConfigError:
-    """Turn a pydantic-settings ``SettingsError`` about one variable into a ``ConfigError``."""
+def _masked(value: object, model: type[BaseModel]) -> object:
+    """Return ``value`` with every secret field of ``model`` replaced by :data:`REDACTED`.
+
+    Sections are masked recursively; a value that is not a mapping is returned unchanged.
+    """
+    if not isinstance(value, Mapping):
+        return value
+    masked: dict[Any, Any] = {}
+    for name, item in value.items():
+        field = model.model_fields.get(name) if isinstance(name, str) else None
+        if field is not None and field.annotation is SecretStr:
+            masked[name] = REDACTED
+        else:
+            section = _section_model(field.annotation) if field is not None else None
+            masked[name] = _masked(item, section) if section is not None else item
+    return masked
+
+
+def _env_value_error(
+    exc: SettingsError, environ: Mapping[str, str], failed: str | None
+) -> ConfigError:
+    """Turn a pydantic-settings ``SettingsError`` about environment values into a ``ConfigError``.
+
+    pydantic-settings names the settings field only. The variables are found through the value
+    that failed to decode (``failed``), so a nested variable such as
+    ``DICOM_DOCS_EMBEDDING__LOCAL`` is not blamed on its section. ``path`` stays unset: the value
+    of a variable fails before the file is merged, so the file never contributes to this error.
+    """
     match = _FIELD_NAME.search(str(exc))
-    name = f" {_env_name([match.group(1)])}" if match else ""
+    prefix = _env_name([match.group(1)]) if match else ENV_PREFIX
+    names = [
+        name
+        for name, value in environ.items()
+        if failed is not None and value == failed and name.lower().startswith(prefix.lower())
+    ]
+    if names:
+        where = f"variable{'s' if len(names) > 1 else ''} {', '.join(names)}"
+    else:
+        where = f"variable {prefix}*"
     cause = f": {exc.__cause__}" if exc.__cause__ is not None else ""
     return ConfigError(
         ConfigErrorCode.VALIDATION,
-        f"Invalid value from the environment{name}{cause}",
-        path=config_path,
+        f"Invalid value from the environment {where}{cause}",
     )
 
 
