@@ -1,13 +1,26 @@
-"""DocBook support of dicom-docs-mcp: streaming reader, table normalizer and, later, renderer.
+"""DocBook support of dicom-docs-mcp: streaming reader, table normalizer and Markdown renderer.
 
 :func:`iter_sections` streams a part file into :class:`SectionContent` values and reports
 every ``xml:id``; :func:`parse_table` normalizes the HTML-model tables into span-expanded
-grids. The modules pass markup they do not know through untouched; only broken XML
+grids; :func:`render_blocks`, :func:`render_table_markdown` and :func:`math_to_text` turn
+them into Markdown, with references formatted through a :class:`LinkResolver`. The modules
+pass markup they do not know through untouched; only broken XML
 (``lxml.etree.XMLSyntaxError``) and I/O errors propagate to the caller.
+
+:data:`BLOCK_ELEMENTS` is the block-level text set of :mod:`.xmlutil`; the dispatch tables of
+the renderer are ``render.INLINE_ELEMENTS`` and ``render.BLOCK_ELEMENTS``.
 """
 
 from __future__ import annotations
 
+from dicom_docs_mcp.docbook.links import (
+    KIND_PREFIXES,
+    LinkResolver,
+    StaticLinkResolver,
+    format_olink,
+    format_xref,
+    parse_xrefstyle,
+)
 from dicom_docs_mcp.docbook.reader import (
     ANCHOR_KINDS,
     SECTION_ELEMENTS,
@@ -19,6 +32,15 @@ from dicom_docs_mcp.docbook.reader import (
     anchor_kind,
     iter_sections,
     read_book_info,
+)
+from dicom_docs_mcp.docbook.render import (
+    RenderOptions,
+    math_to_text,
+    render_block,
+    render_blocks,
+    render_cell,
+    render_inline,
+    render_table_markdown,
 )
 from dicom_docs_mcp.docbook.tables import (
     CALS_ELEMENTS,
@@ -58,6 +80,7 @@ __all__ = [
     "CALS_ELEMENTS",
     "CELL_ELEMENTS",
     "DOCBOOK_NS",
+    "KIND_PREFIXES",
     "MAX_COL_SPAN",
     "MATHML_NS",
     "PARSER_OPTIONS",
@@ -71,11 +94,16 @@ __all__ = [
     "AnchorCallback",
     "Block",
     "Cell",
+    "LinkResolver",
     "NodeInfo",
+    "RenderOptions",
     "SectionContent",
+    "StaticLinkResolver",
     "Table",
     "anchor_kind",
     "element_text",
+    "format_olink",
+    "format_xref",
     "header_texts",
     "is_docbook",
     "is_mathml",
@@ -83,11 +111,18 @@ __all__ = [
     "iter_sections",
     "local_name",
     "make_parser",
+    "math_to_text",
     "namespace",
     "normalize_attribute",
     "normalize_text",
     "open_iterparse",
     "parse_table",
+    "parse_xrefstyle",
     "read_book_info",
+    "render_block",
+    "render_blocks",
+    "render_cell",
+    "render_inline",
+    "render_table_markdown",
     "row_texts",
 ]
