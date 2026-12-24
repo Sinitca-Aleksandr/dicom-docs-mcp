@@ -58,6 +58,7 @@ from dicom_docs_mcp.docbook.roles import (
     breadcrumb_of,
     classify_table,
     embed_prose_of,
+    first_header_row,
     is_retired_row,
     parse_part_header,
     registry_name,
@@ -177,14 +178,6 @@ def _first_id(row: Sequence[Cell]) -> str | None:
                 if xml_id:
                     return xml_id
     return None
-
-
-def _first_header_row(table: Table) -> tuple[str, ...]:
-    """Return the texts of the first header row of ``table``, one per grid column.
-
-    Further header rows stay in ``rows`` together with the body; ``()`` without a header.
-    """
-    return tuple(cell.text for cell in table.header[0]) if table.header else ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -416,7 +409,7 @@ class _PartExtractor:
                 table.label,
                 table.caption,
                 role,
-                _first_header_row(table),
+                first_header_row(table),
                 tuple(tuple(row_texts(row)) for row in table.rows),
                 markdown,
             ),
@@ -470,8 +463,10 @@ class _PartExtractor:
         """Return a :class:`DataElementRecord` per row of a registry table.
 
         The tag is read from the first non-empty cell that is not carried into the row by a
-        ``rowspan``; Name, Keyword, VR and VM follow it. A row whose first non-empty cell holds no
-        tag gives a :class:`WarningRecord` and no record; an empty row gives nothing.
+        ``rowspan``; Name, Keyword, VR and VM follow it. ``tag_str`` is the canonical lower-case
+        form of the tag (:attr:`dicom_docs_mcp.domain.tags.Tag.as_str`), whatever the case the
+        registry prints. A row whose first non-empty cell holds no tag gives a
+        :class:`WarningRecord` and no record; an empty row gives nothing.
         """
         registry = registry_name(chapter_label)
         header = {id(row) for row in table.header or ()}
@@ -505,7 +500,7 @@ class _PartExtractor:
                     tag.as_int,
                     tag.group,
                     tag.element,
-                    texts[tag_index],
+                    tag.as_str,
                     name,
                     keyword,
                     vr,

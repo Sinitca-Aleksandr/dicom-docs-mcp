@@ -3,7 +3,8 @@
 Pure functions over the values of the reader and the table normalizer: no I/O, no logging.
 :func:`parse_subtitle` and :func:`parse_part_header` read the edition and the title of a part
 from ``<title>`` and ``<subtitle>``; :func:`classify_table` gives a table one of the roles of
-It5 (``registry``, ``attribute``, ``generic``); :func:`is_retired_row` tells a retired row of a
+It5 (``registry``, ``attribute``, ``generic``); :func:`first_header_row` gives the header cells
+that decision reads; :func:`is_retired_row` tells a retired row of a
 data element registry; :func:`table_pointer` builds the line that replaces a table with
 structured rows in the prose of a section; :func:`is_front_matter` and :func:`embed_prose_of`
 decide whether the prose of a section is stored only or also embedded.
@@ -37,6 +38,7 @@ __all__ = [
     "breadcrumb_of",
     "classify_table",
     "embed_prose_of",
+    "first_header_row",
     "is_front_matter",
     "is_retired_row",
     "parse_part_header",
@@ -189,17 +191,22 @@ def parse_part_header(title: str, subtitle: str, part: str) -> PartHeader:
 # --- registry rows ------------------------------------------------------------------------------
 
 
-def registry_name(section_label: str) -> str:
+def registry_name(chapter_label: str) -> str:
     """Return the ``registry`` value of a PS3.06 chapter label (``6`` → ``data``), else ``""``."""
-    return _REGISTRY_BY_LABEL.get(normalize_text(section_label), "")
+    return _REGISTRY_BY_LABEL.get(normalize_text(chapter_label), "")
 
 
 def _is_italic_emphasis(node: etree._Element) -> bool:
-    """Return True for a DocBook ``emphasis`` whose ``role`` names ``italic``."""
-    return (
-        is_docbook(node, "emphasis")
-        and "italic" in normalize_attribute(node.get("role") or "").lower().split()
-    )
+    """Return True for a DocBook ``emphasis`` that is italic.
+
+    ``emphasis`` is italic by default, and the renderer prints it in italics when it has no
+    ``role``, so a missing or blank ``role`` counts; a given ``role`` must name the token
+    ``italic``.
+    """
+    if not is_docbook(node, "emphasis"):
+        return False
+    role = normalize_attribute(node.get("role") or "")
+    return not role or "italic" in role.lower().split()
 
 
 def _inside_italic(node: etree._Element) -> bool:
@@ -236,8 +243,9 @@ def is_retired_row(row: Sequence[Cell], tag_index: int = 0) -> bool:
 
     The row is retired when the cell ``_RET_COLUMN`` positions behind the tag column starts with
     ``RET`` (``RET``, ``RET (2004)``), or when the whole row is italic: the text of every
-    non-empty cell lies inside ``<emphasis role="italic">``. Cells carried into the row by a
-    ``rowspan`` are left out, and a row without any text is not retired.
+    non-empty cell lies inside an ``emphasis`` that is italic (``<emphasis role="italic">``, or
+    an ``emphasis`` without a ``role``). Cells carried into the row by a ``rowspan`` are left
+    out, and a row without any text is not retired.
     """
     flag = tag_index + _RET_COLUMN
     if flag < len(row) and _RET.match(row[flag].text.strip().upper()):
@@ -249,11 +257,13 @@ def is_retired_row(row: Sequence[Cell], tag_index: int = 0) -> bool:
 # --- tables -------------------------------------------------------------------------------------
 
 
-def _first_header_row(table: Table) -> tuple[str, ...]:
-    """Return the texts of the first header row, normalized and lower-cased; ``()`` without one."""
-    if not table.header:
-        return ()
-    return tuple(normalize_text(cell.text).lower() for cell in table.header[0])
+def first_header_row(table: Table) -> tuple[str, ...]:
+    """Return the texts of the first header row of ``table``, one per grid column.
+
+    Further header rows stay in ``table.rows`` together with the body; ``()`` when the table
+    has no header.
+    """
+    return tuple(cell.text for cell in table.header[0]) if table.header else ()
 
 
 def _tag_share_reached(table: Table) -> bool:
@@ -271,20 +281,20 @@ def _tag_share_reached(table: Table) -> bool:
     return any(hit * _MIN_TAG_SHARE[1] >= len(body) * _MIN_TAG_SHARE[0] for hit in hits)
 
 
-def classify_table(table: Table, section_label: str, part: str) -> TableRole:
+def classify_table(table: Table, chapter_label: str, part: str) -> TableRole:
     """Return the role of ``table``; the first matching rule wins.
 
     ``registry``: in PS3.06, a table whose chapter label is 6, 7, 8 or 9 and whose first five
     header cells are Tag / Name / Keyword / VR / VM. ``attribute``: a header cell equal to Tag,
     DICOM Tag, Attribute Tag or Data Element Tag, or at least 30 % of the body rows carrying a
     parenthesized ``(gggg,eeee)`` in one column. ``generic``: everything else, CALS fallbacks
-    included. ``section_label`` is the label of the chapter (the top-level section) around the
+    included. ``chapter_label`` is the label of the chapter (the top-level section) around the
     table; ``part`` is the canonical part id.
     """
     if table.has_cals:
         return "generic"
-    header = _first_header_row(table)
-    if header[:5] == _REGISTRY_HEADER and part == REGISTRY_PART and registry_name(section_label):
+    header = tuple(normalize_text(text).lower() for text in first_header_row(table))
+    if header[:5] == _REGISTRY_HEADER and part == REGISTRY_PART and registry_name(chapter_label):
         return "registry"
     if any(cell in _TAG_HEADERS for cell in header) or _tag_share_reached(table):
         return "attribute"
@@ -313,15 +323,18 @@ def table_pointer(label: str, caption: str) -> str:
 def is_front_matter(
     section: SectionContent, seen_labelled_chapter: bool = False, *, release_notes: bool = False
 ) -> bool:
-    """Return True for a chapter without a label that comes before the first labelled chapter.
+    """Return True for an unlabelled top-level chapter before the first labelled chapter.
 
-    Sections are delivered children first and top-level nodes in document order, so the caller
-    passes in ``seen_labelled_chapter`` whether a labelled chapter was completed before ``section``.
-    The release notes have no labelled chapter at all and are never front matter.
+    Front matter is a property of that chapter and of everything inside it: the top-level
+    ancestor of ``section`` decides, however deep ``section`` lies. Sections are delivered
+    children first and top-level nodes in document order, so the caller passes in
+    ``seen_labelled_chapter`` whether a labelled chapter was completed before ``section``. The
+    release notes have no labelled chapter at all and are never front matter.
     """
-    if release_notes or section.parents:
+    if release_notes:
         return False
-    return section.info.kind == "chapter" and not section.info.label and not seen_labelled_chapter
+    top = section.parents[0] if section.parents else section.info
+    return top.kind == "chapter" and not top.label and not seen_labelled_chapter
 
 
 def embed_prose_of(
@@ -329,8 +342,9 @@ def embed_prose_of(
 ) -> bool:
     """Return whether the prose of ``section`` is embedded.
 
-    False for front matter and for a ``bibliography`` container (both are stored only); True for
-    everything else, the ``glossary`` and the release notes included.
+    False for front matter (the chapter and every section inside it) and for a ``bibliography``
+    container (both are stored only); True for everything else, the ``glossary`` and the
+    release notes included.
     """
     if section.info.kind == "bibliography":
         return False

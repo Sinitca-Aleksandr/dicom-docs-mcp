@@ -21,6 +21,7 @@ from dicom_docs_mcp.docbook.roles import (
     PartHeader,
     classify_table,
     embed_prose_of,
+    first_header_row,
     is_front_matter,
     is_retired_row,
     parse_part_header,
@@ -39,6 +40,12 @@ REGISTRY_HEAD: Final[tuple[str, ...]] = ("Tag", "Name", "Keyword", "VR", "VM", "
 TAG_HEADERS: Final = ("Tag", "DICOM Tag", "Attribute Tag", "Data Element Tag")
 RET_FLAGS: Final = ("RET", "ret", "RET (2004)", "RET (2020c)")
 ROW: Final[tuple[str, ...]] = ("(0099,0002)", "Invented Name", "InventedName", "LO", "1", "")
+ITALIC: Final = '<emphasis role="italic">{{}}</emphasis>'
+"""Markup that wraps a text of a test row in an italic emphasis."""
+ROLELESS: Final = "<emphasis>{}</emphasis>"
+"""The same without a ``role``: italic by default, as DocBook and the renderer treat it."""
+FOREWORD: Final = NodeInfo("chapter", "", "Foreword", "chapter_foreword")
+"""An unlabelled top-level chapter: front matter before the first labelled chapter."""
 
 
 def _table(inner: str, attributes: str = "") -> Table:
@@ -53,29 +60,48 @@ def _head(*cells: str) -> str:
     return f"<thead><tr>{body}</tr></thead>"
 
 
-def _row(*cells: str, italic: bool = False) -> str:
-    """Return a ``tr`` whose cells hold one paragraph each; ``italic`` wraps every text."""
+def _row(*cells: str, italic: bool = False, emphasis: str = ITALIC) -> str:
+    """Return a ``tr`` whose cells hold one paragraph each.
+
+    ``italic`` wraps every text in ``emphasis``, a format string with one ``{}`` for the text.
+    """
     parts = []
     for text in cells:
         if not text:
             parts.append("<td/>")
         elif italic:
-            parts.append(f'<td><para><emphasis role="italic">{text}</emphasis></para></td>')
+            wrapped = emphasis.format(text)
+            parts.append(f"<td><para>{wrapped}</para></td>")
         else:
             parts.append(f"<td><para>{text}</para></td>")
     return "<tr>" + "".join(parts) + "</tr>"
 
 
-def _registry(cells: Sequence[str], italic: bool = False, head: Sequence[str] = REGISTRY_HEAD):
+def _registry(
+    cells: Sequence[str],
+    italic: bool = False,
+    head: Sequence[str] = REGISTRY_HEAD,
+    emphasis: str = ITALIC,
+) -> tuple[Table, tuple[Cell, ...]]:
     """Return a registry-shaped table whose single body row is ``cells``, and that row."""
-    table = _table(_head(*head) + "<tbody>" + _row(*cells, italic=italic) + "</tbody>")
+    row = _row(*cells, italic=italic, emphasis=emphasis)
+    table = _table(_head(*head) + "<tbody>" + row + "</tbody>")
     return table, table.rows[1]
 
 
-def _section(kind: str, label: str = "", title: str = "T", depth: int = 0) -> SectionContent:
-    """Return a section-like value with ``depth`` ancestors."""
-    parents = [NodeInfo("chapter", "7", "Chapter", "chapter_7")] * depth
-    return SectionContent(NodeInfo(kind, label, title, "x"), parents, [], 1)
+def _section(
+    kind: str,
+    label: str = "",
+    title: str = "T",
+    depth: int = 0,
+    parent: NodeInfo | None = None,
+) -> SectionContent:
+    """Return a section-like value with ``depth`` ancestors, all equal to ``parent``.
+
+    ``parent`` is a labelled chapter by default.
+    """
+    ancestors = parent or NodeInfo("chapter", "7", "Chapter", "chapter_7")
+    return SectionContent(NodeInfo(kind, label, title, "x"), [ancestors] * depth, [], 1)
 
 
 def _generic_table(header: Sequence[str], rows: Sequence[str]) -> Table:
@@ -256,12 +282,15 @@ def test_part_header_is_a_frozen_value() -> None:
 def test_classify_table_registry(label: str) -> None:
     table, _ = _registry(ROW)
     assert classify_table(table, label, "PS3.06") == "registry"
+    assert classify_table(table, chapter_label=label, part="PS3.06") == "registry"
 
 
 def test_classify_table_registry_header_is_case_insensitive_and_trimmed() -> None:
     head = (" TAG ", "name", "Keyword", "vr", "Vm", "Retired")
     table, _ = _registry((*ROW[:5], "RET"), head=head)
     assert classify_table(table, "6", "PS3.06") == "registry"
+    # the helper gives the normalized cell texts with their case; the comparison lower-cases
+    assert first_header_row(table) == tuple(cell.strip() for cell in head)
 
 
 def test_classify_table_registry_ignores_the_sixth_header() -> None:
@@ -318,6 +347,27 @@ def test_classify_table_header_of_th_cells_without_thead() -> None:
     row = "<tr><th><para>Attribute Name</para></th><th><para>Tag</para></th></tr>"
     table = _table(row + _row("A", "(0099,0001)"))
     assert classify_table(table, "C.7", "PS3.03") == "attribute"
+
+
+def test_first_header_row_is_the_first_row_as_printed() -> None:
+    two_rows = _table(
+        "<thead><tr><th><para>Tag</para></th><th><para/></th></tr>"
+        "<tr><th><para>(gggg,eeee)</para></th><th><para/></th></tr></thead>"
+        "<tbody>" + _row("(0099,0002)", "A") + "</tbody>"
+    )
+    assert first_header_row(two_rows) == ("Tag", "")
+    assert tuple(cell.text for cell in two_rows.rows[1]) == ("(gggg,eeee)", "")
+    # a header of ``th`` cells without a ``thead``
+    loose = _table(
+        "<tbody><tr><th><para>Tag</para></th><th><para>Name</para></th></tr>"
+        + _row("a", "b")
+        + "</tbody>"
+    )
+    assert first_header_row(loose) == ("Tag", "Name")
+    # without a header, with and without rows
+    assert first_header_row(_table("<tbody>" + _row("(0099,0002)", "A") + "</tbody>")) == ()
+    assert first_header_row(_table("<tbody/>")) == ()
+    assert first_header_row(_table("")) == ()
 
 
 TAG_SHARE_CASES: Final = [
@@ -480,14 +530,35 @@ def test_is_retired_row_reads_the_italic_role_token(role: str) -> None:
     assert is_retired_row(table.rows[1]) is True
 
 
-@pytest.mark.parametrize("role", ["", "bold", "bolditalic", "roman"])
+@pytest.mark.parametrize("attributes", ["", " ", "role=''", "role='   '"])
+def test_is_retired_row_counts_an_emphasis_without_role_as_italic(attributes: str) -> None:
+    """``emphasis`` is italic by default; the renderer prints it so, and so does the registry."""
+    body = "<tbody><tr>"
+    for text in ROW[:5]:
+        body += f"<td><para><emphasis {attributes}>{text}</emphasis></para></td>"
+    table = _table(_head(*REGISTRY_HEAD) + body + "<td/></tr></tbody>")
+    assert is_retired_row(table.rows[1]) is True
+    # with the flag column as well, and without a flag at all
+    _, row = _registry((*ROW[:5], "DICOS"), italic=True, emphasis=ROLELESS)
+    assert is_retired_row(row) is True
+    _, row = _registry(ROW[:5], italic=True, emphasis=ROLELESS)
+    assert is_retired_row(row) is True
+
+
+def test_is_retired_row_still_needs_the_whole_row_in_roleless_italics() -> None:
+    plain = f"<td><para>{ROW[0]}</para></td>"
+    body = "<tbody><tr>" + plain
+    for text in ROW[1:5]:
+        body += f"<td><para>{ROLELESS.format(text)}</para></td>"
+    table = _table(_head(*REGISTRY_HEAD) + body + "<td/></tr></tbody>")
+    assert is_retired_row(table.rows[1]) is False
+
+
+@pytest.mark.parametrize("role", ["bold", "bolditalic", "roman"])
 def test_is_retired_row_needs_the_italic_role_token(role: str) -> None:
     body = "<tbody><tr>"
     for text in ROW[:5]:
-        emphasis = (
-            f"<emphasis role='{role}'>{text}</emphasis>" if role else f"<emphasis>{text}</emphasis>"
-        )
-        body += f"<td><para>{emphasis}</para></td>"
+        body += f"<td><para><emphasis role='{role}'>{text}</emphasis></para></td>"
     table = _table(_head(*REGISTRY_HEAD) + body + "<td/></tr></tbody>")
     assert is_retired_row(table.rows[1]) is False
 
@@ -537,6 +608,19 @@ def test_front_matter_is_an_unlabelled_chapter_before_the_first_labelled_one() -
     assert is_front_matter(_section("chapter", "", ""), True) is False
 
 
+def test_front_matter_reaches_every_section_inside_the_chapter() -> None:
+    scope = _section("section", "", "Scope", depth=1, parent=FOREWORD)
+    assert is_front_matter(scope) is True
+    assert is_front_matter(scope, True) is False
+    assert embed_prose_of(scope) is False
+    assert embed_prose_of(scope, True) is True
+    # two levels down the kind and the label of the nested element do not matter either
+    assert is_front_matter(_section("section", "1.1", "Detail", depth=2, parent=FOREWORD)) is True
+    assert is_front_matter(_section("glossary", "", depth=1, parent=FOREWORD)) is True
+    assert is_front_matter(_section("bibliography", "", depth=1, parent=FOREWORD)) is True
+    assert embed_prose_of(_section("bibliography", "", depth=1, parent=FOREWORD), True) is False
+
+
 def test_nothing_else_is_front_matter() -> None:
     assert is_front_matter(_section("chapter", "1")) is False
     assert is_front_matter(_section("chapter", "1"), True) is False
@@ -545,12 +629,19 @@ def test_nothing_else_is_front_matter() -> None:
     assert is_front_matter(_section("bibliography", "")) is False
     assert is_front_matter(_section("chapter", "", depth=1)) is False
     assert is_front_matter(_section("book", "")) is False
+    # an unlabelled top-level container is no chapter: nothing inside it is front matter
+    glossary = NodeInfo("glossary", "", "Glossary", "glossary")
+    assert is_front_matter(_section("section", "", depth=1, parent=glossary)) is False
+    assert embed_prose_of(_section("section", "", depth=1, parent=glossary)) is True
 
 
 def test_release_notes_are_never_front_matter() -> None:
     notes = _section("chapter", "", "")
     assert is_front_matter(notes, release_notes=True) is False
     assert is_front_matter(notes) is True
+    detail = _section("section", "", depth=2, parent=FOREWORD)
+    assert is_front_matter(detail, release_notes=True) is False
+    assert embed_prose_of(detail, release_notes=True) is True
 
 
 def test_embed_prose_of_sections() -> None:

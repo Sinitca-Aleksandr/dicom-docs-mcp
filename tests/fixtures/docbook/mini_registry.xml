@@ -59,6 +59,14 @@
           <td align="left"><para>InventedNote</para></td>
         </tr>
         <tr valign="top">
+          <td align="left"><para><emphasis>(7FE0,0010)</emphasis></para></td>
+          <td align="left"><para><emphasis>Invented Roleless Name</emphasis></para></td>
+          <td align="left"><para><emphasis>InventedRolelessName</emphasis></para></td>
+          <td align="left"><para><emphasis>OB</emphasis></para></td>
+          <td align="left"><para><emphasis>1</emphasis></para></td>
+          <td align="left"/>
+        </tr>
+        <tr valign="top">
           <td align="left"><para>(0010,xx10)</para></td>
           <td align="left"><para>Invented Range Name</para></td>
           <td align="left"><para>InventedRangeName</para></td>

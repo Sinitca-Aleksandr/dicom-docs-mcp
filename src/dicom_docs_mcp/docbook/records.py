@@ -113,7 +113,8 @@ class SectionRecord:
     """Own content as Markdown; structured tables are replaced by pointer lines."""
 
     embed_prose: bool
-    """False for front matter and bibliography containers (stored, not embedded), else True."""
+    """False for front matter (the chapter and every section inside it) and for bibliography
+    containers (stored, not embedded), else True."""
 
     role: str = ""
     """Section role; always ``""`` in this iteration (assigned by the extractor of It6)."""
@@ -166,7 +167,8 @@ class DataElementRecord:
     """Element number."""
 
     tag_str: str
-    """The tag as printed in the registry, e.g. ``(0010,0010)``."""
+    """The tag in the canonical lower-case notation ``(0010,0010)``
+    (:attr:`dicom_docs_mcp.domain.tags.Tag.as_str`), whatever the case the registry prints."""
 
     name: str
     """Element name."""
@@ -198,7 +200,10 @@ class DataElementRecord:
 
 @dataclass(frozen=True, slots=True)
 class WarningRecord:
-    """A problem that did not stop the extraction: unknown or unexpected markup."""
+    """A problem that did not stop the extraction: markup the extractor could not read.
+
+    An element the renderer does not know is rendered as its text and gives no record.
+    """
 
     part: str
     """Canonical part id."""

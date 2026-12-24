@@ -45,6 +45,10 @@ __all__ = [
 _RELEASE_NOTES_PAGE: Final = "releasenotes.html"
 """Page of the published release notes; every other part is ``partNN.html``."""
 
+_CANONICAL_IDS: Final[frozenset[str]] = frozenset(PART_BY_ID)
+"""The canonical part ids. An anchor whose part is already one of them keeps it as it is, so
+the common case costs one set lookup; anything else goes through :func:`canonical_part`."""
+
 
 def canonical_part(part: str) -> str:
     """Return the canonical id of ``part`` when it is a known part, else ``part`` unchanged.
@@ -80,7 +84,7 @@ class Anchor:
     """One ``xml:id`` of a part with the section-like element that encloses it."""
 
     part: str
-    """Canonical part id."""
+    """Canonical part id: any notation is stored as ``PS3.06`` or ``RN``, an unknown id as given."""
 
     xml_id: str
     """The ``xml:id`` value."""
@@ -98,6 +102,10 @@ class Anchor:
     """``xml:id`` of the enclosing section-like element; ``""`` when that has none."""
 
     def __post_init__(self) -> None:
+        """Store the part in canonical form and share the strings that repeat."""
+        part = self.part
+        if not isinstance(part, str) or part not in _CANONICAL_IDS:
+            object.__setattr__(self, "part", canonical_part(part))
         object.__setattr__(self, "kind", sys.intern(self.kind))
         if self.label:
             object.__setattr__(self, "label", sys.intern(self.label))

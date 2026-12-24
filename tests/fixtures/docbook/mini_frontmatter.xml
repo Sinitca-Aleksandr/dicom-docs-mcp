@@ -9,6 +9,10 @@
   <chapter status="1" xml:id="chapter_foreword">
     <title>Invented Foreword</title>
     <para xml:id="para_00000000-0000-4000-8000-000000000002">An invented foreword of the synthetic part.</para>
+    <section status="2" xml:id="sect_foreword_scope">
+      <title>Invented Scope</title>
+      <para xml:id="para_00000000-0000-4000-8000-000000000008">An invented paragraph of a section nested in the foreword.</para>
+    </section>
   </chapter>
   <chapter label="X" status="1" xml:id="chapter_X">
     <title>Invented Labelled Chapter</title>

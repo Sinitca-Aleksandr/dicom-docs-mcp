@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import ctypes
 import dataclasses
+import gc
 import logging
+import os
 import re
 import sys
 import threading
 import time
 from collections import Counter
+from collections.abc import Generator
 from pathlib import Path
 from typing import Final
 
@@ -239,6 +242,7 @@ def test_the_package_re_exports_the_extractor_modules() -> None:
         assert getattr(package, name) is getattr(records_module, name)
     for name in (
         "classify_table",
+        "first_header_row",
         "parse_part_header",
         "parse_subtitle",
         "table_pointer",
@@ -276,7 +280,7 @@ def test_registry_fixture_part_record_comes_first() -> None:
         "AnchorRecord": 12,
         "SectionRecord": 2,
         "TableRecord": 2,
-        "DataElementRecord": 7,
+        "DataElementRecord": 8,
         "WarningRecord": 1,
     }
 
@@ -288,7 +292,7 @@ def test_registry_fixture_record_sequence() -> None:
         *["AnchorRecord"] * 9,
         "SectionRecord",
         "TableRecord",
-        *["DataElementRecord"] * 5,
+        *["DataElementRecord"] * 6,
         "WarningRecord",
         *["AnchorRecord"] * 2,
         "SectionRecord",
@@ -364,7 +368,7 @@ def test_registry_fixture_tables() -> None:
     table = tables[0]
     assert table.part == "PS3.06"
     assert table.header == REGISTRY_HEAD
-    assert len(table.rows) == 7
+    assert len(table.rows) == 8
     assert table.rows[0] == REGISTRY_HEAD
     assert table.rows[1] == (
         "(0010,0010)",
@@ -399,7 +403,16 @@ def test_registry_fixture_tables() -> None:
         "RET (2004)",
     )
     assert table.rows[5][5] == "InventedNote"
+    # a row in role-less emphasis: the cells keep the text as printed, upper-case tag included
     assert table.rows[6] == (
+        "(7FE0,0010)",
+        "Invented Roleless Name",
+        "InventedRolelessName",
+        "OB",
+        "1",
+        "",
+    )
+    assert table.rows[7] == (
         "(0010,xx10)",
         "Invented Range Name",
         "InventedRangeName",
@@ -410,7 +423,7 @@ def test_registry_fixture_tables() -> None:
     lines = table.markdown.split("\n")
     assert lines[0] == "| Tag | Name | Keyword | VR | VM |  |"
     assert lines[1] == "| --- | --- | --- | --- | --- | --- |"
-    assert len(lines) == 8
+    assert len(lines) == 9
     assert lines[2] == "| (0010,0010) | Invented Patient Name | InventedPatientName | PN | 1 |  |"
     # a retired row keeps its italics in the Markdown
     assert (
@@ -426,7 +439,11 @@ def test_registry_fixture_tables() -> None:
     assert lines[6] == (
         "| (0010,0050) | Invented Anchored Name | InventedAnchoredName | IS | 1 | InventedNote |"
     )
-    assert lines[7] == "| (0010,xx10) | Invented Range Name | InventedRangeName | LO | 1 | RET |"
+    assert (
+        lines[7]
+        == "| *(7FE0,0010)* | *Invented Roleless Name* | *InventedRolelessName* | *OB* | *1* |  |"
+    )
+    assert lines[8] == "| (0010,xx10) | Invented Range Name | InventedRangeName | LO | 1 | RET |"
     assert _tables(records)[1].header == REGISTRY_HEAD
 
 
@@ -439,6 +456,8 @@ def test_registry_fixture_data_elements() -> None:
         ("(0010,0030)", 1048624, 0x0010, 0x0030),
         ("(0010,0040)", 1048640, 0x0010, 0x0040),
         ("(0010,0050)", 1048656, 0x0010, 0x0050),
+        # printed ``(7FE0,0010)`` in the registry: the record carries the canonical lower case
+        ("(7fe0,0010)", 0x7FE00010, 0x7FE0, 0x0010),
         ("(0002,0000)", 131072, 0x0002, 0x0000),
         ("(0002,0001)", 131073, 0x0002, 0x0001),
     ]
@@ -448,6 +467,7 @@ def test_registry_fixture_data_elements() -> None:
         ("Invented Italic Name", "InventedItalicName", "US", "1"),
         ("Invented Dated Name", "InventedDatedName", "CS", "1"),
         ("Invented Anchored Name", "InventedAnchoredName", "IS", "1"),
+        ("Invented Roleless Name", "InventedRolelessName", "OB", "1"),
         ("Invented File Meta Group Length", "InventedFileMetaGroupLength", "UL", "1"),
         ("Invented Obsolete File Meta", "InventedObsoleteFileMeta", "OB", "1"),
     ]
@@ -457,6 +477,8 @@ def test_registry_fixture_data_elements() -> None:
         ("data", True, "chapter_6", "table_6-1"),
         ("data", True, "chapter_6", "table_6-1"),
         ("data", False, "chapter_6", P + "101"),
+        # retired by italics alone: role-less emphasis, no flag in the sixth column
+        ("data", True, "chapter_6", "table_6-1"),
         ("file_meta", False, "chapter_7", "table_7-1"),
         ("file_meta", True, "chapter_7", "table_7-1"),
     ]
@@ -491,6 +513,21 @@ def test_registry_fixture_data_elements() -> None:
         "chapter_6",
         P + "101",
     )
+    assert elements[5] == DataElementRecord(
+        0x7FE00010,
+        0x7FE0,
+        0x0010,
+        "(7fe0,0010)",
+        "Invented Roleless Name",
+        "InventedRolelessName",
+        "OB",
+        "1",
+        "data",
+        True,
+        "PS3.06",
+        "chapter_6",
+        "table_6-1",
+    )
 
 
 def test_registry_fixture_unparsable_row_gives_a_warning_without_the_row_text(
@@ -502,7 +539,7 @@ def test_registry_fixture_unparsable_row_gives_a_warning_without_the_row_text(
         WarningRecord(
             "PS3.06",
             "chapter_6",
-            "registry table table_6-1: grid row 7 holds no parsable tag in its first non-empty "
+            "registry table table_6-1: grid row 8 holds no parsable tag in its first non-empty "
             "cell; the row was skipped",
         )
     ]
@@ -510,7 +547,7 @@ def test_registry_fixture_unparsable_row_gives_a_warning_without_the_row_text(
     assert len(logged) == 1
     assert logged[0].levelno == logging.WARNING
     assert logged[0].getMessage() == (
-        "part PS3.06, section chapter_6: registry table table_6-1: grid row 7 holds no parsable "
+        "part PS3.06, section chapter_6: registry table table_6-1: grid row 8 holds no parsable "
         "tag in its first non-empty cell; the row was skipped"
     )
     assert "Invented Range Name" not in caplog.text
@@ -520,7 +557,7 @@ def test_registry_fixture_unparsable_row_gives_a_warning_without_the_row_text(
 def test_registry_fixture_part_notation_is_canonicalized() -> None:
     records = list(extract_part(REGISTRY, "6"))
     assert records[0] == PartRecord("PS3.06", "2026z", "Data Dictionary", "PS3.99")
-    assert len(_elements(records)) == 7
+    assert len(_elements(records)) == 8
     assert _tables(records)[0].role == "registry"
     unknown = list(extract_part(REGISTRY, "PS3.99"))
     assert unknown[0] == PartRecord("PS3.99", "2026z", "Data Dictionary", "PS3.99")
@@ -530,7 +567,7 @@ def test_registry_fixture_part_notation_is_canonicalized() -> None:
 
 def test_registry_fixture_without_a_resolver() -> None:
     records = list(extract_part(REGISTRY, "PS3.06"))
-    assert len(_elements(records)) == 7
+    assert len(_elements(records)) == 8
     assert len(_warnings(records)) == 1
     assert _section(records, "chapter_6").text_md.endswith("after the registry table.")
 
@@ -683,9 +720,11 @@ def test_frontmatter_fixture_sections() -> None:
         for s in _sections(records)
     ] == [
         ("chapter_notice", "chapter", "", "Invented Notice", "", 0, 1, False),
+        # front matter is inherited: the section inside the foreword is stored only as well
+        ("sect_foreword_scope", "section", "", "Invented Scope", "chapter_foreword", 1, 3, False),
         ("chapter_foreword", "chapter", "", "Invented Foreword", "", 0, 2, False),
-        ("sect_X_first", "section", "X.1", "Invented Unlabelled Section", "chapter_X", 1, 4, True),
-        ("auto_5", "bibliography", "", "Invented References", "chapter_X", 1, 5, False),
+        ("sect_X_first", "section", "X.1", "Invented Unlabelled Section", "chapter_X", 1, 5, True),
+        ("auto_6", "bibliography", "", "Invented References", "chapter_X", 1, 6, False),
         (
             "sect_X_second",
             "section",
@@ -693,18 +732,70 @@ def test_frontmatter_fixture_sections() -> None:
             "Invented Second Unlabelled Section",
             "chapter_X",
             1,
-            6,
+            7,
             True,
         ),
-        ("auto_7", "glossary", "", "Invented Glossary", "chapter_X", 1, 7, True),
-        ("sect_X.7", "section", "X.7", "Invented Labelled Section", "chapter_X", 1, 8, True),
-        ("chapter_X", "chapter", "X", "Invented Labelled Chapter", "", 0, 3, True),
-        ("chapter_after", "chapter", "", "Invented Afterword", "", 0, 9, True),
+        ("auto_8", "glossary", "", "Invented Glossary", "chapter_X", 1, 8, True),
+        ("sect_X.7", "section", "X.7", "Invented Labelled Section", "chapter_X", 1, 9, True),
+        ("chapter_X", "chapter", "X", "Invented Labelled Chapter", "", 0, 4, True),
+        ("chapter_after", "chapter", "", "Invented Afterword", "", 0, 10, True),
     ]
     assert records[0] == PartRecord("PS3.02", "2026z", "Conformance", "PS3.99")
-    assert len(_anchors(records)) == 15
+    # the nested section brought its own anchor and that of its paragraph
+    assert len(_anchors(records)) == 17
     assert _tables(records) == []
     assert _warnings(records) == []
+
+
+def test_frontmatter_fixture_nested_section_of_the_foreword() -> None:
+    records = _extract(FRONT, "PS3.02")
+    assert _section(records, "sect_foreword_scope") == SectionRecord(
+        "PS3.02",
+        "sect_foreword_scope",
+        "section",
+        "",
+        "Invented Scope",
+        "PS3.2 › Invented Scope",
+        "chapter_foreword",
+        1,
+        3,
+        "An invented paragraph of a section nested in the foreword.",
+        False,
+    )
+    # an unlabelled section below an unlabelled chapter takes no fallback number
+    assert _section(records, "sect_foreword_scope").label == ""
+    # an unlabelled chapter after a labelled one is not front matter, nor is anything inside it
+    assert _section(records, "chapter_after").embed_prose is True
+
+
+def test_front_matter_reaches_every_section_inside_the_chapter(tmp_path: Path) -> None:
+    def nested(xml_id: str, inner: str = "") -> str:
+        return (
+            f'<section xml:id="{xml_id}"><title>Invented Inner</title>'
+            f"<para>Invented text of {xml_id}.</para>{inner}</section>"
+        )
+
+    body = (
+        "<title>T</title>"
+        '<chapter status="1" xml:id="chapter_foreword"><title>Invented Foreword</title>'
+        '<para xml:id="p1">Invented foreword.</para>'
+        # two levels below the unlabelled chapter
+        + nested("sect_scope", nested("sect_scope_detail"))
+        + "</chapter>"
+        '<chapter label="1" status="1" xml:id="chapter_1"><title>Invented Chapter</title></chapter>'
+        '<chapter status="1" xml:id="chapter_after"><title>Invented Afterword</title>'
+        + nested("sect_after")
+        + "</chapter>"
+    )
+    embed = {s.section_id: s.embed_prose for s in _sections(_stream(tmp_path, body, part="PS3.03"))}
+    assert embed == {
+        "sect_scope_detail": False,
+        "sect_scope": False,
+        "chapter_foreword": False,
+        "chapter_1": True,
+        "sect_after": True,
+        "chapter_after": True,
+    }
 
 
 def test_frontmatter_fixture_breadcrumbs_and_fallback_numbers() -> None:
@@ -713,19 +804,19 @@ def test_frontmatter_fixture_breadcrumbs_and_fallback_numbers() -> None:
     assert crumbs["sect_X_second"] == "PS3.2 › X › X.2 Invented Second Unlabelled Section"
     assert crumbs["sect_X.7"] == "PS3.2 › X › X.7 Invented Labelled Section"
     # the containers take no fallback number and do not count for their siblings
-    assert crumbs["auto_5"] == "PS3.2 › X › Invented References"
-    assert crumbs["auto_7"] == "PS3.2 › X › Invented Glossary"
+    assert crumbs["auto_6"] == "PS3.2 › X › Invented References"
+    assert crumbs["auto_8"] == "PS3.2 › X › Invented Glossary"
     assert crumbs["chapter_notice"] == "PS3.2 › Invented Notice"
     assert crumbs["chapter_X"] == "PS3.2 › X Invented Labelled Chapter"
 
 
 def test_frontmatter_fixture_container_texts() -> None:
     records = _extract(FRONT, "PS3.02")
-    assert _section(records, "auto_5").text_md == (
+    assert _section(records, "auto_6").text_md == (
         "An Invented Reference. Invented Publisher\n"
         "Another Invented Reference. Another Invented Publisher"
     )
-    assert _section(records, "auto_7").text_md == (
+    assert _section(records, "auto_8").text_md == (
         "**Invented Term** — An invented definition of the invented term."
     )
     assert _section(records, "chapter_notice").text_md == (
@@ -1054,6 +1145,30 @@ def test_registry_rows_with_unusual_positions(tmp_path: Path) -> None:
     assert table.rows[6] == ("(0008,0010)", "", "", "", "", "", "")
 
 
+def test_tag_str_is_the_canonical_lower_case_tag_in_every_registry(tmp_path: Path) -> None:
+    cells = ("Invented Name", "InventedKeyword", "LO", "1")
+    body = "<title>T</title>" + "".join(
+        _chapter(
+            _registry_table(_row(tag, *cells), xml_id=f"table_{number}-1"),
+            xml_id=f"chapter_{number}",
+            label=str(number),
+        )
+        for number, tag in ((6, "(7FE0,0010)"), (7, "(0002,00EE)"), (8, "(0004,00FF)"))
+    )
+    records = _stream(tmp_path, body)
+    assert [
+        (e.tag_str, e.tag_int, e.group_n, e.element_n, e.registry, e.section_id)
+        for e in _elements(records)
+    ] == [
+        ("(7fe0,0010)", 0x7FE00010, 0x7FE0, 0x0010, "data", "chapter_6"),
+        ("(0002,00ee)", 0x000200EE, 0x0002, 0x00EE, "file_meta", "chapter_7"),
+        ("(0004,00ff)", 0x000400FF, 0x0004, 0x00FF, "directory", "chapter_8"),
+    ]
+    # the table keeps the cells as the registry prints them
+    assert [t.rows[1][0] for t in _tables(records)] == ["(7FE0,0010)", "(0002,00EE)", "(0004,00FF)"]
+    assert _warnings(records) == []
+
+
 def test_registry_table_needs_a_header_to_be_a_registry(tmp_path: Path) -> None:
     plain = (
         "<table xml:id='t'><tbody>" + _row("(0008,0001)", "A", "K", "CS", "1") + "</tbody></table>"
@@ -1361,7 +1476,47 @@ def test_extract_part_is_lazy_and_closes_the_file(tmp_path: Path) -> None:
         next(records)
     path = _write(tmp_path, "<title>T</title>" + _chapter("<para>x</para>"))
     assert len(list(extract_part(path, "PS3.06"))) == 4
+    os.replace(path, path)
     path.unlink()
+
+
+def test_input_file_is_closed_when_the_consumer_stops_early(tmp_path: Path) -> None:
+    body = (
+        "<title>T</title>"
+        + _chapter('<para xml:id="p1">first</para><para>second</para>')
+        + _chapter("<para>third</para>", xml_id="chapter_7", label="7")
+    )
+    path = _write(tmp_path, body)
+    records = extract_part(path, "PS3.06")
+    assert isinstance(records, Generator)
+    assert next(records) == PartRecord("PS3.06", "2026z", "Synthetic", "PS3.99")
+    # the first anchor comes out of the open stream: the whole part is not read yet
+    assert next(records) == AnchorRecord(
+        "PS3.06", "chapter_6", "chapter", "6", "Invented", "chapter_6"
+    )
+    records.close()
+    # Windows refuses to delete a file whose handle is still open
+    path.unlink()
+
+
+def test_input_file_is_closed_when_the_generator_is_dropped(tmp_path: Path) -> None:
+    path = _write(tmp_path, "<title>T</title>" + _chapter('<para xml:id="p1">x</para>'))
+    records = extract_part(path, "PS3.06")
+    next(records)
+    next(records)
+    del records
+    gc.collect()
+    os.replace(path, path)
+    path.unlink()
+
+
+def test_input_file_is_closed_after_a_syntax_error(tmp_path: Path) -> None:
+    broken = tmp_path / "broken.xml"
+    broken.write_text(f'<book xmlns="{NS}"><title>broken', encoding="utf-8")
+    with pytest.raises(etree.XMLSyntaxError):
+        list(extract_part(broken, "PS3.06"))
+    gc.collect()
+    broken.unlink()
 
 
 def test_html_base_url_without_a_resolver_only_links_into_the_part(tmp_path: Path) -> None:
@@ -1781,6 +1936,42 @@ def test_anchor_is_a_frozen_slotted_value_with_shared_strings() -> None:
     assert len({anchor, same, other}) == 2
 
 
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ("6", "PS3.06"),
+        ("06", "PS3.06"),
+        ("ps3.06", "PS3.06"),
+        ("PS3.06", "PS3.06"),
+        (" part06 ", "PS3.06"),
+        ("RN", "RN"),
+        ("releasenotes", "RN"),
+        # an unknown id, a number that is no part and no id at all stay as given
+        ("PS3.99", "PS3.99"),
+        ("ps3.09", "ps3.09"),
+        ("", ""),
+    ],
+)
+def test_anchor_stores_its_part_in_canonical_form(given: str, expected: str) -> None:
+    assert Anchor(given, "x", "para", "", "", "c").part == expected
+
+
+def test_canonical_anchor_parts_are_the_keys_of_the_registry() -> None:
+    registry = AnchorRegistry()
+    anchor = Anchor("6", "x", "para", "", "first", "c")
+    registry.add(anchor)
+    assert registry.parts() == ("PS3.06",)
+    assert registry.get("PS3.06", "x") is anchor
+    # the notation no longer matters to equality, hashing or the lookup of an ambiguous id
+    assert anchor == Anchor("ps3.06", "x", "para", "", "first", "c")
+    assert hash(anchor) == hash(Anchor("PS3.06", "x", "para", "", "first", "c"))
+    assert registry.find_unique("x") is anchor
+    # an anchor built from a canonical id keeps the very string it was given, so the parts
+    # of the real data stay shared
+    canonical = canonical_part("6")
+    assert Anchor(canonical, "y", "para", "", "", "c").part is canonical
+
+
 def test_registry_add_get_len_and_parts() -> None:
     registry = AnchorRegistry()
     assert len(registry) == 0
@@ -1887,6 +2078,24 @@ def test_collect_anchors_errors(tmp_path: Path) -> None:
         collect_anchors(broken, "PS3.06", registry)
     assert len(registry) == 0
     assert registry.parts() == ()
+    gc.collect()
+    os.replace(broken, broken)
+    broken.unlink()
+
+
+def test_input_file_is_closed_when_the_registry_rejects_an_anchor(tmp_path: Path) -> None:
+    """``collect_anchors`` has no generator to close: a failing registry is how its consumer
+    stops it early."""
+
+    class Refusing(AnchorRegistry):
+        def add(self, anchor: Anchor) -> None:
+            raise RuntimeError("consumer failed")
+
+    path = _write(tmp_path, "<title>T</title>" + _chapter('<para xml:id="p1">x</para>'))
+    with pytest.raises(RuntimeError, match="^consumer failed$"):
+        collect_anchors(path, "PS3.06", Refusing())
+    os.replace(path, path)
+    path.unlink()
 
 
 def test_resolver_is_a_link_resolver_and_canonicalizes_its_part() -> None:
