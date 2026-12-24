@@ -6,18 +6,22 @@ import os
 import sqlite3
 import subprocess
 import sys
+import tomllib
 from contextlib import closing
 from dataclasses import FrozenInstanceError
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 import typer
 from typer.testing import CliRunner
 
+import dicom_docs_mcp
 from dicom_docs_mcp import cli, constants
 from dicom_docs_mcp.constants import PartSpec
 
 EXPECTED_PART_NUMBERS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22)
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
@@ -101,11 +105,14 @@ def test_versions_and_default_urls() -> None:
 
 
 def test_package_imports() -> None:
-    import dicom_docs_mcp
-
-    assert dicom_docs_mcp.__version__
     assert isinstance(cli.app, typer.Typer)
     assert callable(cli.main)
+
+
+def test_package_version_equals_pyproject() -> None:
+    with (PROJECT_ROOT / "pyproject.toml").open("rb") as handle:
+        declared = tomllib.load(handle)["project"]["version"]
+    assert dicom_docs_mcp.__version__ == declared
 
 
 def test_cli_help_prints_usage_and_exits_zero(runner: CliRunner) -> None:
@@ -142,3 +149,14 @@ def test_sqlite_supports_fts5() -> None:
         conn.executemany("INSERT INTO t(x) VALUES (?)", [("Patient's Name",), ("Modality",)])
         rows = conn.execute("SELECT x FROM t WHERE t MATCH 'patient'").fetchall()
     assert rows == [("Patient's Name",)]
+
+
+@pytest.mark.network
+def test_source_host_answers_a_head_request() -> None:
+    """Marked ``network``: skipped unless DICOM_DOCS_TEST_NETWORK=1 (gate in conftest.py)."""
+    import httpx
+
+    url = f"{constants.DEFAULT_SOURCE_BASE_URL}/part01/part01.xml"
+    response = httpx.head(url, timeout=30.0)
+    response.raise_for_status()
+    assert response.status_code == 200

@@ -80,7 +80,7 @@ ZWSP: Final = "\u200b"
 
 TAG_COLUMN: Final = re.compile(r"\btag\b", re.IGNORECASE)
 RELEASE_NOTES_FILE: Final = re.compile(
-    r'href="[^"]*?/(releasenotes_[0-9a-z]+)\.xml"', re.IGNORECASE
+    r'href="(?:[^"/]*/)*(releasenotes_[0-9a-z]+)\.xml"', re.IGNORECASE
 )
 EDITION: Final = re.compile(r"(\d{4}[a-z])")
 SUBTITLE: Final = re.compile(r"^DICOM\s+PS3\.(\d+)\s+(\d{4}[a-z])\s+-\s+(.*)$")
@@ -156,6 +156,10 @@ VERSION_DISTS: Final[tuple[tuple[str, str], ...]] = (
 )
 RETRY_STATUS: Final = frozenset({429, 500, 502, 503, 504})
 CHUNK_BYTES: Final = 1 << 20
+CAPTION_MAX: Final = 200
+"""Longest caption written into the notes (characters); longer ones are cut with ``...``."""
+CELL_MAX: Final = 80
+"""Longest header cell written into the notes (characters); longer ones are cut with ``...``."""
 
 
 class CensusError(Exception):
@@ -199,6 +203,40 @@ def tag_key(namespace: str, local: str) -> str:
 def ns_label(namespace: str) -> str:
     """Return a short label for a namespace uri."""
     return NAMESPACE_LABELS.get(namespace, namespace)
+
+
+def clip(text: str, limit: int) -> str:
+    """Cut ``text`` to at most ``limit`` characters, marking a cut with ``...``."""
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3].rstrip() + "..."
+
+
+def format_header(header: list[list[str]], limit: int | None = None) -> str:
+    """Header rows with cells joined by ``|``; empty cells are shown as ``(empty)``.
+
+    ``limit`` cuts every cell to that many characters (see :func:`clip`).
+    """
+    if not header:
+        return "(no header row)"
+
+    def cell_text(cell: str) -> str:
+        return (clip(cell, limit) if limit is not None else cell) or "(empty)"
+
+    return "  ||  ".join(" | ".join(cell_text(cell) for cell in row) for row in header)
+
+
+def display_path(path: Path | str) -> str:
+    """Return ``path`` relative to the project root, with forward slashes.
+
+    No machine-specific prefix reaches the notes: a relative ``path`` is taken as relative to
+    the project root, and a path outside the project is returned as an absolute posix path.
+    """
+    given = Path(path)
+    resolved = (given if given.is_absolute() else PROJECT_ROOT / given).resolve()
+    if resolved.is_relative_to(PROJECT_ROOT):
+        return resolved.relative_to(PROJECT_ROOT).as_posix()
+    return resolved.as_posix()
 
 
 def with_retries[T](
@@ -263,9 +301,7 @@ class TableInfo:
     @property
     def header_text(self) -> str:
         """Header rows with cells joined by ``|``; empty cells are shown as ``(empty)``."""
-        if not self.header:
-            return "(no header row)"
-        return "  ||  ".join(" | ".join(cell or "(empty)" for cell in row) for row in self.header)
+        return format_header(self.header)
 
     def to_json(self) -> dict[str, Any]:
         """Return the JSON-ready representation."""
@@ -675,9 +711,18 @@ def get_text(client: httpx.Client, url: str) -> str:
 
 
 def parse_subtitle(subtitle: str) -> tuple[str, str, str] | None:
-    """``DICOM PS3.6 2026e - Data Dictionary`` -> ``("06", "2026e", "Data Dictionary")``."""
+    """``DICOM PS3.6 2026e - Data Dictionary`` -> ``("6", "2026e", "Data Dictionary")``."""
     match = SUBTITLE.match(subtitle.strip())
     return (match.group(1), match.group(2), match.group(3)) if match else None
+
+
+def release_notes_names(listing: str) -> list[str]:
+    """Return the sorted ``releasenotes_<edition>`` names linked in a directory listing.
+
+    Absolute links (``/medical/dicom/.../releasenotes_2026e.xml``) and bare file names
+    (``releasenotes_2026e.xml``) are both accepted.
+    """
+    return sorted(set(RELEASE_NOTES_FILE.findall(listing)))
 
 
 def source_rel(spec: PartSpec, release_notes_file: str) -> str:
@@ -688,19 +733,25 @@ def source_rel(spec: PartSpec, release_notes_file: str) -> str:
 
 
 def discover(client: httpx.Client, base_url: str) -> Discovery:
-    """Take the edition and the release-notes file name from the directory listing."""
+    """Take the edition and the release-notes file name from the directory listing.
+
+    Without a usable listing or link, the edition comes from the subtitle of part01 and the
+    file name is derived from it.
+    """
     listing_url = f"{base_url}/releasenotes/"
     try:
         text = with_retries(get_text, client, listing_url)
     except (CensusError, httpx.HTTPError) as exc:
         log(f"  listing unavailable ({exc!r}); deriving the edition from part01.xml")
-        return Discovery(_edition_from_part01(client, base_url), "", [], "part01 subtitle")
-    names = sorted(set(RELEASE_NOTES_FILE.findall(text)))
-    if not names:
-        raise CensusError(f"no releasenotes_<edition>.xml link found in {listing_url}")
-    name = max(names, key=edition_key)
-    edition = name.removeprefix("releasenotes_")
-    return Discovery(edition, f"{name}.xml", names, "directory listing")
+    else:
+        names = release_notes_names(text)
+        if names:
+            name = max(names, key=edition_key)
+            edition = name.removeprefix("releasenotes_")
+            return Discovery(edition, f"{name}.xml", names, "directory listing")
+        log("  no releasenotes_<edition>.xml link in the listing; using the part01 subtitle")
+    edition = _edition_from_part01(client, base_url)
+    return Discovery(edition, f"releasenotes_{edition}.xml", [], "part01 subtitle")
 
 
 def edition_key(file_name: str) -> tuple[int, str]:
@@ -742,7 +793,7 @@ def check_c1() -> dict[str, Any]:
         "sqlite_library_version": sqlite3.sqlite_version,
         "fts5_compile_option": any("ENABLE_FTS5" in option for option in options),
         "has_enable_load_extension": hasattr(sqlite3.Connection, "enable_load_extension"),
-        "interpreter": sys.executable,
+        "interpreter": display_path(sys.executable),
     }
 
     pyright = Path(sys.executable).with_name("pyright.exe" if os.name == "nt" else "pyright")
@@ -780,7 +831,7 @@ def check_c1() -> dict[str, Any]:
         start = (item.get("range") or {}).get("start") or {}
         diagnostics.append(
             {
-                "file": item.get("file"),
+                "file": display_path(str(item.get("file") or ".")),
                 "line": int(start.get("line", 0)) + 1,
                 "severity": item.get("severity"),
                 "rule": item.get("rule"),
@@ -789,7 +840,7 @@ def check_c1() -> dict[str, Any]:
         )
     result["pyright"] = {
         "ran": True,
-        "executable": str(pyright),
+        "executable": display_path(pyright),
         "version": report.get("version"),
         "exit_code": proc.returncode,
         "error_count": summary.get("errorCount"),
@@ -846,7 +897,7 @@ def check_c4(model_name: str, cache_dir: Path, count: int = C4_TEXTS) -> dict[st
     """Load the local embedding model from ``cache_dir`` and measure texts/second on this CPU."""
     result: dict[str, Any] = {
         "model": model_name,
-        "cache_dir": str(cache_dir),
+        "cache_dir": display_path(cache_dir),
         "status": "pending",
         "device": "cpu",
         "cpu_count": os.cpu_count(),
@@ -867,6 +918,7 @@ def check_c4(model_name: str, cache_dir: Path, count: int = C4_TEXTS) -> dict[st
             vectors = list(model.embed(texts, batch_size=64))
             rounds.append(count / (time.perf_counter() - started))
     except Exception as exc:  # a failed check is recorded, it does not abort the census
+        result["status"] = "failed"
         result["reason"] = f"{type(exc).__name__}: {str(exc)[:400]}"
         result["cache_entries"] = sorted(path.name for path in cache_dir.iterdir())
         return result
@@ -965,12 +1017,9 @@ def run_census(base_url: str, skip_model: bool) -> dict[str, Any]:
     c5: dict[str, Any] = {"status": "pending", "reason": "not run"}
     with httpx.Client(timeout=timeout, headers=headers, follow_redirects=True) as client:
         discovery = discover(client, base_url)
-        if discovery.release_notes_file:
-            log(f"edition {discovery.edition}; release notes file {discovery.release_notes_file}")
+        log(f"edition {discovery.edition}; release notes file {discovery.release_notes_file}")
         for spec in PARTS:
-            rel = source_rel(
-                spec, discovery.release_notes_file or f"releasenotes_{discovery.edition}.xml"
-            )
+            rel = source_rel(spec, discovery.release_notes_file)
             url = f"{base_url}/{rel}"
             log(f"[download] {spec.id} {rel}")
             info = download(client, url, CENSUS_DIR / discovery.edition / rel)
@@ -1216,16 +1265,20 @@ def md_table(headers: list[str], rows: list[list[Any]]) -> str:
 
 
 def table_line(part: str, info: dict[str, Any]) -> str:
-    """One line per table: part, xml:id, label, section, caption, size and header cells."""
+    """One line per table: part, xml:id, label, section, caption, size and header cells.
+
+    The caption is cut at ``CAPTION_MAX`` and every header cell at ``CELL_MAX`` characters.
+    """
     ident = f"`{info['xml_id']}`" if info.get("xml_id") else "(no xml:id)"
     kind = "" if info.get("kind") == "table" else f" ({info['kind']})"
     label = f", label {info['label']}" if info.get("label") else ""
     section = f", section {info['section_label']}" if info.get("section_label") else ""
-    caption = info.get("caption") or "(no caption)"
+    caption = clip(info.get("caption") or "(no caption)", CAPTION_MAX)
     ret = f", {info['ret_rows']} rows with RET" if info.get("ret_rows") else ""
     return (
         f'- {part} {ident}{kind}{label}{section} - caption: "{caption}" - '
-        f"{info['n_rows']} rows x {info['n_cols']} cols{ret} - header: {info['header_text']}"
+        f"{info['n_rows']} rows x {info['n_cols']} cols{ret} - "
+        f"header: {format_header(info['header'], CELL_MAX)}"
     )
 
 
@@ -1404,7 +1457,9 @@ def render_tables(summary: dict[str, Any]) -> list[str]:
         "## 5. Header rows (check C3)",
         "",
         "One line per table: part, xml:id, label, enclosing section, caption, size, header cells "
-        "joined by ` | ` (empty cell shown as `(empty)`; several `thead` rows split by ` || `).",
+        "joined by ` | ` (empty cell shown as `(empty)`; several `thead` rows split by ` || `). "
+        f"Captions are cut at {CAPTION_MAX} and header cells at {CELL_MAX} characters "
+        "(marked with `...`).",
         "",
         "### 5.1 Tables named in the It0 brief",
         "",
@@ -1436,7 +1491,8 @@ def render_tables(summary: dict[str, Any]) -> list[str]:
         "",
         "### 5.5 Header signatures of every table with a Tag column",
         "",
-        "Distinct header rows and how often each occurs, most frequent first (8 per part).",
+        "Distinct header rows and how often each occurs, most frequent first (8 per part); "
+        f"cells are cut at {CELL_MAX} characters.",
         "",
     ]
     for part in summary["parts"]:
@@ -1446,7 +1502,7 @@ def render_tables(summary: dict[str, Any]) -> list[str]:
         count = part["tables"]["with_tag_column"]
         out.append(f"- **{part['part']}** - {count} table{'' if count == 1 else 's'}:")
         for signature in signatures[:8]:
-            cells = " | ".join(cell or "(empty)" for cell in signature["header"])
+            cells = " | ".join(clip(cell, CELL_MAX) or "(empty)" for cell in signature["header"])
             out.append(f"  - {signature['count']} x {cells}")
         if len(signatures) > 8:
             out.append(f"  - ... {len(signatures) - 8} more distinct header rows")
@@ -1517,7 +1573,7 @@ def render_structure(summary: dict[str, Any]) -> list[str]:
             out.append(f"- {part['part']}: {total} in total, {len(shown)} shown")
     for example, parts in examples.items():
         where = "all 20 parts" if parts == numbered else ", ".join(parts)
-        out.append(f"- {where}: {example}")
+        out.append(f"- {where}: {clip(example, CAPTION_MAX)}")
     hidden = []
     for part in summary["parts"]:
         names = [f"`{name}` {count}" for name, count in (part.get("commented_out") or {}).items()]
@@ -1542,8 +1598,8 @@ def render_checks(summary: dict[str, Any]) -> list[str]:
         "### C1 - SQLite FTS5 and pyright under the uv-managed interpreter",
         "",
         f"- FTS5: **{yes}** - `CREATE VIRTUAL TABLE t USING fts5(x)` and a `MATCH` query succeed "
-        f"under `{fts5['interpreter']}`; SQLite library {fts5['sqlite_library_version']}, "
-        f"compile option `ENABLE_FTS5` {option}.",
+        f"under `{display_path(fts5['interpreter'])}`; SQLite library "
+        f"{fts5['sqlite_library_version']}, compile option `ENABLE_FTS5` {option}.",
         f"- FTS5 is a hard requirement of the design (§2.2); `Connection.enable_load_extension` "
         f"is {loader} - nothing may depend on it.",
     ]
@@ -1554,7 +1610,7 @@ def render_checks(summary: dict[str, Any]) -> list[str]:
             f"analyzed, {pyright['seconds']} s, exit code {pyright['exit_code']}."
         )
         out.extend(
-            f"  - {item['file']}:{item['line']} [{item['rule']}] {item['message']}"
+            f"  - {display_path(item['file'])}:{item['line']} [{item['rule']}] {item['message']}"
             for item in pyright["diagnostics"]
         )
     else:
@@ -1575,7 +1631,7 @@ def render_checks(summary: dict[str, Any]) -> list[str]:
         low = c4.get("throughput_min_texts_per_second")
         high = c4.get("throughput_max_texts_per_second")
         out += [
-            f"- **Loaded** `{c4['model']}` with `cache_dir={c4['cache_dir']}` in "
+            f"- **Loaded** `{c4['model']}` with `cache_dir={display_path(c4['cache_dir'])}` in "
             f"{c4['load_seconds']} s ({fetched}); fastembed resolved the name to the "
             f"repository `{variant}`.",
             f"- Cache on disk: {c4['cache_size_mb']} MB, symlinks not counted "
@@ -1588,7 +1644,7 @@ def render_checks(summary: dict[str, Any]) -> list[str]:
             f"vector dimension {c4['dim']}.",
         ]
     else:
-        out.append(f"- **pending** - {c4.get('reason')}")
+        out.append(f"- **{c4['status']}** - {c4.get('reason')}")
     out += ["", "### C5 - gzip transfer", ""]
     for label in ("identity", "gzip"):
         entry = c5.get(label) or {}
@@ -1791,11 +1847,13 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     """Run the census (or re-render the notes) and return the exit code."""
     args = parse_args(argv)
-    if isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    for stream, errors in ((sys.stdout, "replace"), (sys.stderr, "backslashreplace")):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors=errors)
     try:
         if args.render_only:
             summary = json.loads(SUMMARY_PATH.read_text(encoding="utf-8"))
+            summary["generated_at"] = datetime.now(UTC).isoformat(timespec="seconds")
         else:
             summary = run_census(args.base_url, args.skip_model)
             SUMMARY_PATH.write_text(
@@ -1808,8 +1866,8 @@ def main(argv: list[str] | None = None) -> int:
     except (CensusError, httpx.HTTPError, OSError, ValueError) as exc:
         log(f"error: {type(exc).__name__}: {exc}")
         return 1
-    log(f"notes: {NOTES_PATH}")
-    log(f"summary: {SUMMARY_PATH}")
+    log(f"notes: {display_path(NOTES_PATH)}")
+    log(f"summary: {display_path(SUMMARY_PATH)}")
     return 0
 
 
