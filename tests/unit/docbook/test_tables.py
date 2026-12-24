@@ -290,6 +290,35 @@ def test_cals_element_sets() -> None:
     assert not CALS_ELEMENTS & set(TABLE_ELEMENTS + ROW_GROUP_ELEMENTS + CELL_ELEMENTS)
 
 
+@pytest.mark.parametrize("depth", [1, 2, 3, 4])
+def test_cals_below_any_depth_of_tggroup_wrappers_is_detected(depth: int) -> None:
+    """``table/tggroup/…/tgroup`` takes the plain-text fallback however deep it is nested."""
+    tgroup = "<tgroup cols='1'><tbody><row><entry>only</entry></row></tbody></tgroup>"
+    table = parse_table(
+        _table("<caption>Cap</caption>" + "<tggroup>" * depth + tgroup + "</tggroup>" * depth)
+    )
+    assert table.has_cals is True
+    assert table.header is None
+    assert (table.n_rows, table.n_cols) == (1, 1)
+    assert _grid(table) == [["Cap only"]]
+
+
+@pytest.mark.parametrize("cals", ["<colspec colname='c'/>", "<spanspec namest='c' nameend='c'/>"])
+def test_cals_specifications_below_wrappers_are_detected(cals: str) -> None:
+    table = parse_table(_table("<tggroup><tggroup>" + cals + "</tggroup></tggroup>"))
+    assert table.has_cals is True
+
+
+def test_a_cals_table_inside_a_cell_does_not_flag_the_outer_html_table() -> None:
+    cals = "<table><tgroup cols='1'><tbody><row><entry>b</entry></row></tbody></tgroup></table>"
+    outer = parse_table(_table(f"<tbody><tr><td><para>a</para></td><td>{cals}</td></tr></tbody>"))
+    assert outer.has_cals is False
+    assert _grid(outer) == [["a", "b"]]
+    nested = parse_table(outer.rows[0][1].blocks[0].element)
+    assert nested.has_cals is True
+    assert _grid(nested) == [["b"]]
+
+
 def test_first_row_of_th_cells_is_the_header_fallback() -> None:
     table = parse_table(
         _table("<tbody><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></tbody>")
@@ -332,7 +361,8 @@ def test_multi_row_header_spans_covered_positions() -> None:
 def test_rows_are_taken_in_document_order_across_all_groups() -> None:
     table = parse_table(
         _table(
-            "<tfoot><tr><td>foot</td></tr></tfoot><tr><td>direct</td></tr><tbody><tr><td>body</td></tr></tbody>"
+            "<tfoot><tr><td>foot</td></tr></tfoot>"
+            "<tr><td>direct</td></tr><tbody><tr><td>body</td></tr></tbody>"
         )
     )
     assert _grid(table) == [["foot"], ["direct"], ["body"]]

@@ -303,34 +303,30 @@ def iter_sections(
     frames: list[_Frame] = []
     next_index = 0
     with open(path, "rb") as handle:
-        context = open_iterparse(handle, events=("start", "end"))
-        try:
-            for event, element in context:
-                tag = element.tag
-                if not isinstance(tag, str):
-                    continue
-                if event == "start":
-                    if not frames or tag in _SECTION_TAGS:
-                        frames.append(
-                            _Frame(
-                                element,
-                                local_name(tag),
-                                normalize_attribute(element.get("label") or ""),
-                                element.get(XML_ID_ATTR) or "",
-                                next_index,
-                            )
+        for event, element in open_iterparse(handle, events=("start", "end")):
+            tag = element.tag
+            if not isinstance(tag, str):
+                continue
+            if event == "start":
+                if not frames or tag in _SECTION_TAGS:
+                    frames.append(
+                        _Frame(
+                            element,
+                            local_name(tag),
+                            normalize_attribute(element.get("label") or ""),
+                            element.get(XML_ID_ATTR) or "",
+                            next_index,
                         )
-                        next_index += 1
-                    continue
-                current = frames[-1] if frames else None
-                if current is not None and _is_heading_of(tag, element, current.element):
-                    _capture_heading(current, tag, element)
-                elif current is not None and element is current.element:
-                    yield _finish(
-                        frames.pop(), [ancestor.info() for ancestor in frames[1:]], on_anchor, part
                     )
-        finally:
-            del context
+                    next_index += 1
+                continue
+            current = frames[-1] if frames else None
+            if current is not None and _is_heading_of(tag, element, current.element):
+                _capture_heading(current, tag, element)
+            elif current is not None and element is current.element:
+                yield _finish(
+                    frames.pop(), [ancestor.info() for ancestor in frames[1:]], on_anchor, part
+                )
 
 
 def read_book_info(path: str | os.PathLike[str]) -> NodeInfo:
@@ -342,29 +338,25 @@ def read_book_info(path: str | os.PathLike[str]) -> NodeInfo:
     """
     frame: _Frame | None = None
     with open(path, "rb") as handle:
-        context = open_iterparse(handle, events=("start", "end"))
-        try:
-            for event, element in context:
-                if frame is None:
-                    frame = _Frame(
-                        element,
-                        local_name(element.tag),
-                        normalize_attribute(element.get("label") or ""),
-                        element.get(XML_ID_ATTR) or "",
-                        0,
-                    )
-                    continue
-                tag = element.tag
-                if not _is_heading_of(tag, element, frame.element):
-                    if element.getparent() is frame.element:
-                        break
-                    continue
-                if event == "end":
-                    _capture_heading(frame, tag, element)
-                    if frame.title is not None and frame.subtitle is not None:
-                        break
-        finally:
-            del context
+        for event, element in open_iterparse(handle, events=("start", "end")):
+            if frame is None:
+                frame = _Frame(
+                    element,
+                    local_name(element.tag),
+                    normalize_attribute(element.get("label") or ""),
+                    element.get(XML_ID_ATTR) or "",
+                    0,
+                )
+                continue
+            tag = element.tag
+            if not _is_heading_of(tag, element, frame.element):
+                if element.getparent() is frame.element:
+                    break
+                continue
+            if event == "end":
+                _capture_heading(frame, tag, element)
+                if frame.title is not None and frame.subtitle is not None:
+                    break
     if frame is None:
         return NodeInfo("book", "", "", "")
     return frame.info()

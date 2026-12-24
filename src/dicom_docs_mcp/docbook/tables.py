@@ -9,10 +9,10 @@ the list of ``thead`` rows, else the first row when all its cells are ``th``, el
 The cells hold detached deep copies, so a :class:`Table` stays usable after the source tree
 has been released.
 
-CALS markup (``tgroup``, also below ``tggroup``; ``colspec``, ``spanspec``; or ``row`` /
-``entry`` inside the row groups) is not normalized: the table gets ``has_cals=True`` and a
-single cell with the plain text of the whole table, so that the extractor can warn and
-store a fallback.
+CALS markup (``tgroup`` below any number of ``tggroup`` wrappers; ``colspec``,
+``spanspec``; or ``row`` / ``entry`` inside the row groups) is not normalized: the table
+gets ``has_cals=True`` and a single cell with the plain text of the whole table, so that
+the extractor can warn and store a fallback.
 """
 
 from __future__ import annotations
@@ -199,17 +199,31 @@ def _row(tr: etree._Element, in_thead: bool) -> _SourceRow:
     return _SourceRow(cells=cells, in_thead=in_thead)
 
 
-def _has_cals(element: etree._Element) -> bool:
-    """Return True when CALS markup sits in the top two levels of the table.
+_HTML_ROW_ELEMENTS: Final[frozenset[str]] = frozenset({"tr", *CELL_ELEMENTS})
+"""Rows and cells of the HTML model; the search for CALS markup does not enter them."""
 
-    ``tgroup`` is a direct child (or sits below ``tggroup``); ``colspec`` and ``spanspec``
-    follow it; ``row`` and ``entry`` appear inside the row groups of the mixed model.
+
+def _has_cals(element: etree._Element) -> bool:
+    """Return True when CALS markup sits in the structural part of the table.
+
+    Wrappers such as ``tggroup`` are followed at any depth, so a ``tgroup`` (with its
+    ``colspec`` and ``spanspec``) is found however deeply it is nested. The HTML row groups
+    are checked for the ``row`` of the mixed model but not entered, and rows and cells are
+    skipped: a CALS table nested in a cell belongs to its own :func:`parse_table` call.
+    The walk is iterative and never touches the body rows, so its cost stays small for the
+    large HTML-model tables.
     """
-    for child in element:
-        if local_name(child.tag) in CALS_ELEMENTS:
-            return True
-        if any(local_name(grandchild.tag) in CALS_ELEMENTS for grandchild in child):
-            return True
+    pending = [element]
+    while pending:
+        for child in pending.pop():
+            name = local_name(child.tag)
+            if name in CALS_ELEMENTS:
+                return True
+            if name in ROW_GROUP_ELEMENTS:
+                if any(local_name(node.tag) in CALS_ELEMENTS for node in child):
+                    return True
+            elif name not in _HTML_ROW_ELEMENTS:
+                pending.append(child)
     return False
 
 

@@ -9,18 +9,20 @@ from __future__ import annotations
 import ctypes
 import dataclasses
 import gc
+import os
 import re
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, NoReturn
 
 import lxml.etree as etree
 import pytest
 
+import dicom_docs_mcp.docbook.reader as reader
 from dicom_docs_mcp.docbook.reader import (
     ANCHOR_KINDS,
     SECTION_ELEMENTS,
@@ -66,6 +68,8 @@ OUTER: Final = NodeInfo("section", "1.1", "First Nested Section", "sect_1.1")
 INNER: Final = NodeInfo("section", "1.1.1", "Deepest Section", "sect_1.1.1")
 BOOK: Final = NodeInfo("book", "PS3.99", "PS3.99", "PS3.99", SUBTITLE)
 """The book of ``minimal_part.xml``; its subtitle is the first one of the fixture."""
+DIRECTORY_ERROR: Final = PermissionError if sys.platform == "win32" else IsADirectoryError
+"""What ``open`` raises for a directory on this platform."""
 NOTE_ELEMENTS: Final = ("note", "tip", "important", "warning", "caution")
 
 
@@ -905,6 +909,64 @@ def test_input_file_is_closed_when_the_callback_raises(tmp_path: Path) -> None:
 def test_missing_file_raises_file_not_found(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         list(iter_sections(tmp_path / "missing.xml"))
+
+
+def test_duplicate_xml_ids_raise_and_the_file_is_closed(tmp_path: Path) -> None:
+    """libxml2 rejects a repeated ``xml:id`` without any DTD; the error is not masked."""
+    body = '<chapter xml:id="c"><para xml:id="p">a</para><para xml:id="p">b</para></chapter>'
+    path = _write(tmp_path / "part.xml", _document(body))
+    with pytest.raises(etree.XMLSyntaxError, match="(?i)already (defined|used)") as caught:
+        list(iter_sections(path))
+    assert type(caught.value) is etree.XMLSyntaxError
+    assert "ID p" in str(caught.value)
+    assert caught.value.__context__ is None
+    assert caught.value.__cause__ is None
+    os.replace(path, path)
+    path.unlink()
+
+
+def _stream_whole(path: Path) -> None:
+    """Consume ``iter_sections`` to its end."""
+    list(iter_sections(path))
+
+
+@pytest.mark.parametrize("stream", [_stream_whole, read_book_info], ids=["stream", "info"])
+@pytest.mark.parametrize(
+    ("path_kind", "expected"),
+    [("missing", FileNotFoundError), ("directory", DIRECTORY_ERROR)],
+    ids=["missing", "directory"],
+)
+def test_an_unopenable_path_raises_the_original_os_error(
+    tmp_path: Path, stream: Callable[[Path], object], path_kind: str, expected: type[OSError]
+) -> None:
+    """The ``OSError`` of ``open`` reaches the caller unchanged; nothing masks it."""
+    path = tmp_path / "missing.xml" if path_kind == "missing" else tmp_path
+    with pytest.raises(expected) as caught:
+        stream(path)
+    assert type(caught.value) is expected
+    assert caught.value.__context__ is None
+    assert caught.value.__cause__ is None
+    assert caught.value.filename == str(path)
+
+
+def test_a_failing_parser_setup_propagates_unchanged_and_closes_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error raised while the parser is set up is neither masked nor leaves the file open."""
+    path = _write(tmp_path / "part.xml", _document("<title>T</title>" + _titled("chapter", "c")))
+
+    def failing(source: object, events: Sequence[str] = ("start", "end")) -> NoReturn:
+        raise RuntimeError("parser setup failed")
+
+    monkeypatch.setattr(reader, "open_iterparse", failing)
+    for stream in (_stream_whole, read_book_info):
+        with pytest.raises(RuntimeError, match="^parser setup failed$") as caught:
+            stream(path)
+        assert type(caught.value) is RuntimeError
+        assert caught.value.__context__ is None
+        assert caught.value.__cause__ is None
+        os.replace(path, path)
+    path.unlink()
 
 
 PARAGRAPHS_PER_SECTION: Final = 6
