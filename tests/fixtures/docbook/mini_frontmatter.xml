@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<book xmlns="http://docbook.org/ns/docbook" label="PS3.99" version="5.0" xml:id="PS3.99">
+  <title>PS3.99</title>
+  <subtitle>DICOM PS3.99 2026z - Conformance</subtitle>
+  <chapter label="" status="1" xml:id="chapter_notice">
+    <title>Invented Notice</title>
+    <para xml:id="para_00000000-0000-4000-8000-000000000001">An invented notice of the synthetic part.</para>
+  </chapter>
+  <chapter status="1" xml:id="chapter_foreword">
+    <title>Invented Foreword</title>
+    <para xml:id="para_00000000-0000-4000-8000-000000000002">An invented foreword of the synthetic part.</para>
+  </chapter>
+  <chapter label="X" status="1" xml:id="chapter_X">
+    <title>Invented Labelled Chapter</title>
+    <para xml:id="para_00000000-0000-4000-8000-000000000003">An invented paragraph of the first labelled chapter.</para>
+    <section status="2" xml:id="sect_X_first">
+      <title>Invented Unlabelled Section</title>
+      <para xml:id="para_00000000-0000-4000-8000-000000000004">An invented paragraph of the first nested section.</para>
+    </section>
+    <bibliography>
+      <title>Invented References</title>
+      <biblioentry>
+        <title>An Invented Reference</title>
+        <publisher><publishername>Invented Publisher</publishername></publisher>
+      </biblioentry>
+      <biblioentry>
+        <title>Another Invented Reference</title>
+        <publisher><publishername>Another Invented Publisher</publishername></publisher>
+      </biblioentry>
+    </bibliography>
+    <section status="2" xml:id="sect_X_second">
+      <title>Invented Second Unlabelled Section</title>
+      <para xml:id="para_00000000-0000-4000-8000-000000000005">An invented paragraph of the second nested section.</para>
+    </section>
+    <glossary>
+      <title>Invented Glossary</title>
+      <glossentry>
+        <glossterm>Invented Term</glossterm>
+        <glossdef>
+          <para>An invented definition of the invented term.</para>
+        </glossdef>
+      </glossentry>
+    </glossary>
+    <section label="X.7" status="2" xml:id="sect_X.7">
+      <title>Invented Labelled Section</title>
+      <para xml:id="para_00000000-0000-4000-8000-000000000006">An invented paragraph of the labelled nested section.</para>
+    </section>
+  </chapter>
+  <chapter status="1" xml:id="chapter_after">
+    <title>Invented Afterword</title>
+    <para xml:id="para_00000000-0000-4000-8000-000000000007">An invented unlabelled chapter after a labelled one.</para>
+  </chapter>
+</book>

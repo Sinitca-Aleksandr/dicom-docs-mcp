@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<book xmlns="http://docbook.org/ns/docbook" label="PS3.99" version="5.0" xml:id="PS3.99">
+  <title>PS3.99</title>
+  <subtitle>DICOM PS3.99 2026z - Data Dictionary</subtitle>
+  <chapter label="6" status="1" xml:id="chapter_6">
+    <title>Invented Data Element Registry</title>
+    <para xml:id="para_00000000-0000-4000-8000-000000000001">An invented paragraph before the registry table.</para>
+    <table frame="box" label="6-1" rules="all" xml:id="table_6-1">
+      <caption>Registry of Invented Data Elements</caption>
+      <thead>
+        <tr>
+          <th><para>Tag</para></th>
+          <th><para>Name</para></th>
+          <th><para>Keyword</para></th>
+          <th><para>VR</para></th>
+          <th><para>VM</para></th>
+          <th><para/></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr valign="top">
+          <td align="left" colspan="1" rowspan="1"><para>(0010,0010)</para></td>
+          <td align="left"><para>Invented Patient Name</para></td>
+          <td align="left"><para>InventedPatientName</para></td>
+          <td align="left"><para>PN</para></td>
+          <td align="left"><para>1</para></td>
+          <td align="left"/>
+        </tr>
+        <tr valign="top">
+          <td align="left"><para>(0010,0020)</para></td>
+          <td align="left"><para><emphasis role="italic">Invented Retired Name</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">InventedRetiredName</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">LO</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">1</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">RET</emphasis></para></td>
+        </tr>
+        <tr valign="top">
+          <td align="left"><para><emphasis role="italic">(0010,0030)</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">Invented Italic Name</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">InventedItalicName</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">US</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">1</emphasis></para></td>
+          <td align="left"/>
+        </tr>
+        <tr valign="top">
+          <td align="left"><para>(0010,0040)</para></td>
+          <td align="left"><para>Invented Dated Name</para></td>
+          <td align="left"><para>InventedDatedName</para></td>
+          <td align="left"><para>CS</para></td>
+          <td align="left"><para>1</para></td>
+          <td align="left"><para>RET (2004)</para></td>
+        </tr>
+        <tr valign="top">
+          <td align="left"><para xml:id="para_00000000-0000-4000-8000-000000000101">(0010,0050)</para></td>
+          <td align="left"><para xml:id="para_00000000-0000-4000-8000-000000000102">Invented Anchored Name</para></td>
+          <td align="left"><para xml:id="para_00000000-0000-4000-8000-000000000103">InventedAnchoredName</para></td>
+          <td align="left"><para xml:id="para_00000000-0000-4000-8000-000000000104">IS</para></td>
+          <td align="left"><para xml:id="para_00000000-0000-4000-8000-000000000105">1</para></td>
+          <td align="left"><para>InventedNote</para></td>
+        </tr>
+        <tr valign="top">
+          <td align="left"><para>(0010,xx10)</para></td>
+          <td align="left"><para>Invented Range Name</para></td>
+          <td align="left"><para>InventedRangeName</para></td>
+          <td align="left"><para>LO</para></td>
+          <td align="left"><para>1</para></td>
+          <td align="left"><para>RET</para></td>
+        </tr>
+      </tbody>
+    </table>
+    <para xml:id="para_00000000-0000-4000-8000-000000000002">An invented paragraph after the registry table.</para>
+  </chapter>
+  <chapter label="7" status="1" xml:id="chapter_7">
+    <title>Invented File Meta Information Registry</title>
+    <table frame="box" label="7-1" rules="all" xml:id="table_7-1">
+      <caption>Registry of Invented File Meta Elements</caption>
+      <thead>
+        <tr>
+          <th><para>Tag</para></th>
+          <th><para>Name</para></th>
+          <th><para>Keyword</para></th>
+          <th><para>VR</para></th>
+          <th><para>VM</para></th>
+          <th><para/></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr valign="top">
+          <td align="left"><para>(0002,0000)</para></td>
+          <td align="left"><para>Invented File Meta Group Length</para></td>
+          <td align="left"><para>InventedFileMetaGroupLength</para></td>
+          <td align="left"><para>UL</para></td>
+          <td align="left"><para>1</para></td>
+          <td align="left"/>
+        </tr>
+        <tr valign="top">
+          <td align="left"><para><emphasis role="italic">(0002,0001)</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">Invented Obsolete File Meta</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">InventedObsoleteFileMeta</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">OB</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">1</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">RET (2004)</emphasis></para></td>
+        </tr>
+      </tbody>
+    </table>
+  </chapter>
+</book>
