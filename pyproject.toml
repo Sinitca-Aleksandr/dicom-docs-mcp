@@ -10,7 +10,9 @@ dependencies = [
     "httpx>=0.29.0",
     "lxml>=6.2.1",
     "numpy>=2.5.5",
+    "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
+    "pydantic_core>=2.50.5",
     "rich>=15.0.0",
     "typer>=0.29.5",
 ]
