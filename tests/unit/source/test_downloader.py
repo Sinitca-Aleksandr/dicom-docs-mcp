@@ -362,3 +362,86 @@ def test_download_manifest_is_valid_json(respx_mock: respx.MockRouter, tmp_path:
     assert isinstance(data["fetched_at"], str)
     assert data["files"][0]["rel_path"] == "part06/part06.xml"
     assert data["files"][0]["sha256"] == _digest(BODY)
+
+
+def test_download_conditional_get_sends_etag(respx_mock: respx.MockRouter, tmp_path: Path) -> None:
+    """Without a digest but with an ETag, the conditional GET sends ``If-None-Match``."""
+    remote = _remote("part06", "PS3.06", "part06/part06.xml")
+    _seed(tmp_path, remote, BODY, sha256=None, etag='"v1"')
+    captured: list[dict[str, str]] = []
+
+    def side(request: httpx.Request) -> httpx.Response:
+        captured.append({key.lower(): value for key, value in request.headers.items()})
+        return httpx.Response(304)
+
+    respx_mock.get(remote.url).mock(side_effect=side)
+    report = download_edition(_info(remote), tmp_path, False, settings=_settings())
+    assert report.reused == ["part06"]
+    assert captured and captured[0].get("if-none-match") == '"v1"'
+
+
+def test_download_conditional_get_sends_last_modified(
+    respx_mock: respx.MockRouter, tmp_path: Path
+) -> None:
+    """Without a digest and ETag but with Last-Modified, the conditional GET sends it."""
+    remote = _remote("part06", "PS3.06", "part06/part06.xml")
+    _seed(tmp_path, remote, BODY, sha256=None, last_modified="Wed, 21 Oct 2026 02:46:00 GMT")
+    captured: list[dict[str, str]] = []
+
+    def side(request: httpx.Request) -> httpx.Response:
+        captured.append({key.lower(): value for key, value in request.headers.items()})
+        return httpx.Response(304)
+
+    respx_mock.get(remote.url).mock(side_effect=side)
+    report = download_edition(_info(remote), tmp_path, False, settings=_settings())
+    assert report.reused == ["part06"]
+    assert captured and captured[0].get("if-modified-since") == "Wed, 21 Oct 2026 02:46:00 GMT"
+
+
+def test_download_does_not_close_a_caller_client(
+    respx_mock: respx.MockRouter, tmp_path: Path
+) -> None:
+    """A client the caller passes is left open; only an internally built one is closed."""
+    remote = _remote("part06", "PS3.06", "part06/part06.xml")
+    _mock_download(respx_mock, remote, BODY)
+    client = httpx.Client()
+    try:
+        download_edition(_info(remote), tmp_path, False, settings=_settings(), client=client)
+        assert not client.is_closed
+    finally:
+        client.close()
+
+
+def test_download_skips_malformed_manifest_entries(
+    respx_mock: respx.MockRouter, tmp_path: Path
+) -> None:
+    """A manifest entry without ``bytes`` is skipped: its file downloads while a good one reuses."""
+    good = _remote("part01", "PS3.01", "part01/part01.xml")
+    bad = _remote("part06", "PS3.06", "part06/part06.xml")
+    edition_dir = tmp_path / EDITION
+    edition_dir.mkdir(parents=True)
+    for remote in (good, bad):
+        dest = edition_dir / remote.rel_path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(BODY)
+    good_entry = ManifestEntry(
+        name=good.name,
+        part=good.part,
+        rel_path=good.rel_path,
+        bytes=len(BODY),
+        sha256=_digest(BODY),
+    )
+    payload = {
+        "edition": EDITION,
+        "base_url": BASE_URL,
+        "fetched_at": "2026-01-01T00:00:00+00:00",
+        "files": [
+            good_entry.to_json(),
+            {"name": "part06", "part": "PS3.06", "rel_path": "part06/part06.xml", "sha256": "x"},
+        ],
+    }
+    (edition_dir / MANIFEST_NAME).write_text(json.dumps(payload), encoding="utf-8")
+    _mock_download(respx_mock, bad, BODY)
+    report = download_edition(_info(good, bad), tmp_path, False, settings=_settings())
+    assert report.reused == ["part01"]
+    assert report.downloaded == ["part06"]

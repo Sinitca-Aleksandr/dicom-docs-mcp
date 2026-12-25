@@ -343,14 +343,16 @@ def download_edition(
     """Download every file of ``info`` into ``<xml_dir>/<edition>/`` and return the report.
 
     ``settings`` supplies the timeout, the retry budget and the concurrency; ``client`` is an
-    ``httpx.Client`` the caller owns (one is built and closed when it is ``None``); ``sleep`` is
-    injectable so retry backoff never blocks a test. Files are downloaded in parallel, each
-    committed to the manifest before the next starts, so a re-run resumes. A file that fails
-    after its retries is recorded in ``report.failures`` and the others still complete.
+    ``httpx.Client`` the caller owns (one that follows redirects is built and closed when it is
+    ``None``); ``sleep`` is injectable so retry backoff never blocks a test. Files are downloaded
+    in parallel, each committed to the manifest before the next starts, so a re-run resumes. A file
+    that fails after its retries is recorded in ``report.failures`` and the others still complete.
+    ``progress`` runs outside the lock, so under concurrency its callbacks may be observed out of
+    order; a caller that needs a strict sequence clamps ``done`` itself (the job runner does).
     """
     owns_client = client is None
     if client is None:
-        client = httpx.Client(timeout=settings.timeout_seconds)
+        client = httpx.Client(timeout=settings.timeout_seconds, follow_redirects=True)
     edition_dir = xml_dir / info.edition
     edition_dir.mkdir(parents=True, exist_ok=True)
     existing = load_manifest(edition_dir)

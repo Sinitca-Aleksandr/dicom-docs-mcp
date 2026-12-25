@@ -213,3 +213,20 @@ def test_state_file_is_valid_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     check_remote_edition(config, _state(), NOW)
     data = json.loads(config.state_path.read_text(encoding="utf-8"))
     assert data["edition"] == "2026e"
+
+
+def test_check_persist_type_error_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A state value JSON cannot serialise is reported through ``error`` without raising."""
+    config = _config(tmp_path)
+    _fake_discover(monkeypatch, edition="2026e")
+
+    def boom(path: Path, state: dict[str, Any]) -> None:
+        raise TypeError("not serialisable")
+
+    monkeypatch.setattr(check_module, "save_state", boom)
+    result = check_remote_edition(config, _state(), NOW)
+    assert result.error is not None
+    assert "persist" in result.error
+    assert result.remote_edition == "2026e"

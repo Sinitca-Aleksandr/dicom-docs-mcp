@@ -133,23 +133,23 @@ def check_remote_edition(
                 return cached
     owns_client = client is None
     if client is None:
-        client = httpx.Client(timeout=config.settings.source.timeout_seconds)
+        client = httpx.Client(timeout=config.settings.source.timeout_seconds, follow_redirects=True)
     try:
-        info = discover(config.settings.source.base_url, client)
-    except (httpx.HTTPError, SourceError, OSError) as exc:
+        try:
+            info = discover(config.settings.source.base_url, client)
+        except (httpx.HTTPError, SourceError, OSError) as exc:
+            LOG.warning("edition check failed: %s", exc)
+            edition = state.get("edition")
+            return EditionCheck(
+                remote_edition=edition if isinstance(edition, str) else None,
+                changed=False,
+                checked_at=checked_at if isinstance(checked_at, str) else _iso(now),
+                error=str(exc),
+            )
+        remote_edition = info.edition
+    finally:
         if owns_client:
             client.close()
-        LOG.warning("edition check failed: %s", exc)
-        edition = state.get("edition")
-        return EditionCheck(
-            remote_edition=edition if isinstance(edition, str) else None,
-            changed=False,
-            checked_at=checked_at if isinstance(checked_at, str) else _iso(now),
-            error=str(exc),
-        )
-    if owns_client:
-        client.close()
-    remote_edition = info.edition
     previous = state.get("edition")
     changed = not isinstance(previous, str) or remote_edition != previous
     stamp = _iso(now)
@@ -162,7 +162,7 @@ def check_remote_edition(
     new_state.pop("error", None)
     try:
         save_state(config.state_path, new_state)
-    except OSError as exc:
+    except (OSError, TypeError, ValueError) as exc:
         return EditionCheck(
             remote_edition=remote_edition,
             changed=changed,
