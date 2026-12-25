@@ -14,6 +14,7 @@ from dicom_docs_mcp.models import (
     StatusResult,
     TagLookupResults,
     UidLookupResults,
+    UpdateResult,
 )
 
 __all__ = [
@@ -23,6 +24,7 @@ __all__ = [
     "render_status",
     "render_tags",
     "render_uids",
+    "render_update",
 ]
 
 
@@ -164,4 +166,32 @@ def render_status(result: StatusResult) -> str:
     lines.append(f"Source: {result.storage.xml_dir}")
     lines.append(f"Cache: {result.storage.cache_dir}")
     lines.append(f"Config: {result.storage.config_path or '(built-in defaults)'}")
+    return "\n".join(lines)
+
+
+def render_update(result: UpdateResult) -> str:
+    """Render the update result as Markdown: state, job progress and change summary."""
+    lines: list[str] = ["# Update documentation"]
+    if result.already_running:
+        lines.append("A build job is already running; this call changed nothing.")
+    elif result.up_to_date:
+        lines.append(f"The index is up to date (edition {result.edition or 'unknown'}).")
+    elif result.started:
+        lines.append("A build job was started.")
+    if result.previous_edition is not None:
+        lines.append(f"Previous edition: {result.previous_edition}")
+    if result.job is not None:
+        lines.append(
+            f"Job: {result.job.stage} {result.job.done}/{result.job.total} — {result.job.message}"
+        )
+    if result.changed is not None:
+        c = result.changed
+        lines.append(
+            f"Changed: {c.downloaded_files} downloaded, {c.reused_files} reused, "
+            f"{c.chunks_embedded} chunks embedded."
+        )
+    if result.error is not None:
+        lines.append(f"Error: {result.error}")
+    if result.retry_after_seconds is not None:
+        lines.append(f"Retry after {result.retry_after_seconds} second(s).")
     return "\n".join(lines)

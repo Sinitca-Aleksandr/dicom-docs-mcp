@@ -25,6 +25,7 @@ import typer
 from rich.console import Console
 from rich.logging import RichHandler
 from rich.progress import Progress as RichProgress
+from starlette.middleware import Middleware
 
 from dicom_docs_mcp.config import ConfigError, LoadedConfig, load_config
 from dicom_docs_mcp.embedding.base import EmbeddingError, EmbeddingProvider
@@ -44,6 +45,8 @@ from dicom_docs_mcp.models import (
 )
 from dicom_docs_mcp.server.app import create_app, setup_server_logging
 from dicom_docs_mcp.server.context import ServerContext
+from dicom_docs_mcp.server.http import BearerAuthMiddleware, register_health_route
+from dicom_docs_mcp.server.lifecycle import ServerLifecycle
 from dicom_docs_mcp.server.status import build_status
 from dicom_docs_mcp.source.check import check_remote_edition, load_state, save_state
 
@@ -337,11 +340,12 @@ def serve(
         typer.Option("--path", help='Mount path of the http transport, e.g. "/mcp".'),
     ] = None,
 ) -> None:
-    r"""Run the MCP server with the read tools of plan §5.11 (§5.12).
+    r"""Run the MCP server with the read tools and the update tool of plan §5.11 (§5.12).
 
     ``--transport``, ``--host``, ``--port`` and ``--path`` override the ``\[server]`` settings. In
     stdio mode stdout is the MCP protocol channel, so logs go to stderr plus a rotating file under
-    the cache directory (§5.12).
+    the cache directory (§5.12). The startup lifecycle (build job, edition check, provider warm-up)
+    is started before the server begins accepting requests (§5.12).
     """
     with _exit_codes():
         config = _load(ctx)
@@ -352,15 +356,23 @@ def serve(
         manager = _make_manager(config)
         try:
             context = ServerContext(config, manager)
-            mcp_server = create_app(context)
+            lifecycle = ServerLifecycle(context)
+            mcp_server = create_app(context, lifecycle=lifecycle)
             setup_server_logging(config.log_dir)
+            lifecycle.start()
             if chosen == "http":
+                register_health_route(mcp_server, context)
+                middleware = None
+                token = server_settings.auth_token
+                if token.get_secret_value():
+                    middleware = [Middleware(BearerAuthMiddleware, token=token)]
                 mcp_server.run(
                     transport="http",
                     host=host or server_settings.host,
                     port=port or server_settings.port,
                     path=path or server_settings.path,
                     show_banner=False,
+                    middleware=middleware,
                 )
             else:
                 mcp_server.run(transport="stdio", show_banner=False)

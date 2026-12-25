@@ -1,9 +1,9 @@
-"""The FastMCP application factory and the server logging setup (plan §5.11, §5.12; It14).
+"""The FastMCP application factory and the server logging setup (plan §5.11, §5.12; It14, It15).
 
 :func:`create_app` builds the :class:`~fastmcp.FastMCP` server with the §5.12 ``instructions``
-string and registers the read tools. :func:`setup_server_logging` routes the ``dicom_docs_mcp``
-logs to stderr plus a rotating file under ``.cache/logs/`` so nothing but the MCP protocol ever
-touches stdout (§5.12).
+string and registers the read tools and the ``update_documentation`` tool.
+:func:`setup_server_logging` routes the ``dicom_docs_mcp`` logs to stderr plus a rotating file
+under ``.cache/logs/`` so nothing but the MCP protocol ever touches stdout (§5.12).
 """
 
 from __future__ import annotations
@@ -17,7 +17,8 @@ from typing import Final
 from fastmcp import FastMCP
 
 from dicom_docs_mcp.server.context import ServerContext
-from dicom_docs_mcp.server.tools import catalog, lookup, read, search, status
+from dicom_docs_mcp.server.lifecycle import ServerLifecycle
+from dicom_docs_mcp.server.tools import catalog, lookup, read, search, status, update
 
 __all__ = ["build_instructions", "create_app", "setup_server_logging"]
 
@@ -48,18 +49,25 @@ def build_instructions(edition: str | None) -> str:
     )
 
 
-def create_app(ctx: ServerContext) -> FastMCP:
-    """Return the FastMCP server with the §5.12 instructions and the read tools registered.
+def create_app(ctx: ServerContext, *, lifecycle: ServerLifecycle | None = None) -> FastMCP:
+    """Return the FastMCP server with the §5.12 instructions, the read tools and the update tool.
 
     The tools close over ``ctx``; the instructions carry the edition of the active index (or
-    ``unknown`` when there is none). The startup build lifecycle is It15 and is not started here.
+    ``unknown`` when there is none). When ``lifecycle`` is ``None`` a default one is created (the
+    caller may pass one with an injected clock for tests). The lifecycle is bound to the app so
+    :meth:`ServerLifecycle.refresh_instructions` can update the instructions after a rebuild. The
+    caller is responsible for calling :meth:`ServerLifecycle.start` to run the startup sequence.
     """
+    if lifecycle is None:
+        lifecycle = ServerLifecycle(ctx)
     mcp = FastMCP(SERVER_NAME, instructions=build_instructions(ctx.edition()))
     lookup.register(mcp, ctx)
     search.register(mcp, ctx)
     read.register(mcp, ctx)
     catalog.register(mcp, ctx)
     status.register(mcp, ctx)
+    update.register(mcp, ctx, lifecycle)
+    lifecycle.bind_app(mcp)
     return mcp
 
 
