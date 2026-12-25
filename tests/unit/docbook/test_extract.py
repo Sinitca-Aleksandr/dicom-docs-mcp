@@ -44,6 +44,7 @@ from dicom_docs_mcp.docbook.records import (
     AnchorRecord,
     DataElementRecord,
     PartRecord,
+    PlaceholderElementRecord,
     Record,
     SectionRecord,
     TableRecord,
@@ -281,7 +282,7 @@ def test_registry_fixture_part_record_comes_first() -> None:
         "SectionRecord": 2,
         "TableRecord": 2,
         "DataElementRecord": 8,
-        "WarningRecord": 1,
+        "PlaceholderElementRecord": 1,
     }
 
 
@@ -293,7 +294,7 @@ def test_registry_fixture_record_sequence() -> None:
         "SectionRecord",
         "TableRecord",
         *["DataElementRecord"] * 6,
-        "WarningRecord",
+        "PlaceholderElementRecord",
         *["AnchorRecord"] * 2,
         "SectionRecord",
         "TableRecord",
@@ -530,28 +531,27 @@ def test_registry_fixture_data_elements() -> None:
     )
 
 
-def test_registry_fixture_unparsable_row_gives_a_warning_without_the_row_text(
+def test_registry_fixture_placeholder_row_becomes_a_record_without_a_warning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.WARNING, logger=LOGGER)
     records = _extract(REGISTRY, "PS3.06")
-    assert _warnings(records) == [
-        WarningRecord(
-            "PS3.06",
-            "chapter_6",
-            "registry table table_6-1: grid row 8 holds no parsable tag in its first non-empty "
-            "cell; the row was skipped",
-        )
-    ]
-    logged = [record for record in caplog.records if record.name == LOGGER]
-    assert len(logged) == 1
-    assert logged[0].levelno == logging.WARNING
-    assert logged[0].getMessage() == (
-        "part PS3.06, section chapter_6: registry table table_6-1: grid row 8 holds no parsable "
-        "tag in its first non-empty cell; the row was skipped"
+    assert _warnings(records) == []
+    placeholders = _of(records, PlaceholderElementRecord)
+    assert len(placeholders) == 1
+    assert placeholders[0] == PlaceholderElementRecord(
+        "PS3.06",
+        "chapter_6",
+        "table_6-1",
+        "(0010,xx10)",
+        "Invented Range Name",
+        "InventedRangeName",
+        "LO",
+        "1",
+        "data",
     )
-    assert "Invented Range Name" not in caplog.text
-    assert "(0010,xx10)" not in caplog.text
+    logged = [record for record in caplog.records if record.name == LOGGER]
+    assert logged == []
 
 
 def test_registry_fixture_part_notation_is_canonicalized() -> None:
@@ -568,7 +568,7 @@ def test_registry_fixture_part_notation_is_canonicalized() -> None:
 def test_registry_fixture_without_a_resolver() -> None:
     records = list(extract_part(REGISTRY, "PS3.06"))
     assert len(_elements(records)) == 8
-    assert len(_warnings(records)) == 1
+    assert len(_warnings(records)) == 0
     assert _section(records, "chapter_6").text_md.endswith("after the registry table.")
 
 
@@ -600,7 +600,17 @@ def test_module_fixture_section_tree() -> None:
     # sections come children first; ``ord`` restores the document order
     assert [s.ord for s in _sections(records)] == [5, 6, 4, 7, 3, 2, 1]
     assert sorted(s.ord for s in _sections(records)) == list(range(1, 8))
-    assert all(s.embed_prose and s.role == "" and s.part == "PS3.03" for s in _sections(records))
+    assert all(s.embed_prose and s.part == "PS3.03" for s in _sections(records))
+    # the section that holds the "Image Plane Module Attributes" table is a module section
+    assert {s.section_id: s.role for s in _sections(records)} == {
+        "sect_C.7.6.2.1": "",
+        "sect_C.7.6.2.2": "",
+        "sect_C.7.6.2": "module",
+        "sect_C.7.6.3": "",
+        "sect_C.7.6": "",
+        "sect_C.7": "",
+        "chapter_C": "",
+    }
     assert records[0] == PartRecord("PS3.03", "2026z", "Information Object Definitions", "PS3.99")
     assert len(_anchors(records)) == 20
 
@@ -1133,10 +1143,11 @@ def test_registry_rows_with_unusual_positions(tmp_path: Path) -> None:
         ("(0009,0010)", "G", "K", "LO", "1", False),
     ]
     assert all(e.registry == "data" and e.section_id == "chapter_6" for e in _elements(records))
-    assert [w.message for w in _warnings(records)] == [
-        "registry table table_6-1: grid row 5 holds no parsable tag in its first non-empty cell; "
-        "the row was skipped"
-    ]
+    assert _warnings(records) == []
+    placeholders = _of(records, PlaceholderElementRecord)
+    assert [
+        (p.tag_str, p.name, p.keyword, p.vr, p.vm, p.registry, p.section_id) for p in placeholders
+    ] == [("(0008,xxxx)", "D", "K", "LO", "1", "data", "chapter_6")]
     table = _tables(records)[0]
     # the row that starts with an empty cell widens the grid to seven columns
     assert table.header == (*REGISTRY_HEAD, "")

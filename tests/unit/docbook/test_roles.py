@@ -113,7 +113,15 @@ def _generic_table(header: Sequence[str], rows: Sequence[str]) -> Table:
 
 def test_constants() -> None:
     assert REGISTRY_NAMES == {6: "data", 7: "file_meta", 8: "directory", 9: "rtp_payload"}
-    assert TABLE_ROLES == ("registry", "attribute", "generic")
+    assert TABLE_ROLES == (
+        "registry",
+        "iod_modules",
+        "sop_class",
+        "uid",
+        "codes",
+        "attribute",
+        "generic",
+    )
     assert TABLE_POINTER == POINTER
     with pytest.raises(TypeError):
         REGISTRY_NAMES[10] = "x"  # type: ignore[index]

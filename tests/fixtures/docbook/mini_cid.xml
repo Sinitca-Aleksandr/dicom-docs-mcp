@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<book xmlns="http://docbook.org/ns/docbook" label="PS3.99" version="5.0" xml:id="PS3.99">
+  <title>PS3.99</title>
+  <subtitle>DICOM PS3.99 2026z - Synthetic Coded Entry Groups</subtitle>
+  <chapter label="6" status="1" xml:id="chapter_6">
+    <title>Invented Context Groups</title>
+    <section label="CID 29" status="2" xml:id="sect_CID_29">
+      <title>Acquisition Modality</title>
+      <variablelist spacing="compact">
+        <varlistentry>
+          <term><para>UID:</para></term>
+          <listitem><para>1.2.840.10008.6.29</para></listitem>
+        </varlistentry>
+        <varlistentry>
+          <term><para>Keyword:</para></term>
+          <listitem><para>InventedAcquisitionModality</para></listitem>
+        </varlistentry>
+        <varlistentry>
+          <term><para>FHIR Keyword:</para></term>
+          <listitem><para>invented-fhir-keyword</para></listitem>
+        </varlistentry>
+      </variablelist>
+      <para xml:id="para_CID_29-1">An invented description of the context group.</para>
+      <table frame="box" label="CID 29" rules="all" xml:id="table_CID_29">
+        <caption>Acquisition Modality</caption>
+        <thead>
+          <tr>
+            <th><para>Coding Scheme Designator</para></th>
+            <th><para>Code Value</para></th>
+            <th><para>Code Meaning</para></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><para>DCM</para></td>
+            <td><para><link linkend="sect_CODE_1">110123</link></para></td>
+            <td><para>An invented meaning one</para></td>
+          </tr>
+          <tr>
+            <td><para>DCM</para></td>
+            <td><para>110124</para></td>
+            <td><para>An invented meaning two (retired)</para></td>
+          </tr>
+          <tr>
+            <td><para>SCT</para></td>
+            <td><para>110125</para></td>
+            <td><para>An invented meaning three</para></td>
+          </tr>
+          <tr>
+            <td colspan="3"><para><emphasis role="italic">Include <xref linkend="sect_CID_4030" xrefstyle="select: labelnumber"/></emphasis></para></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </chapter>
+</book>

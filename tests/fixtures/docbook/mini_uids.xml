@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<book xmlns="http://docbook.org/ns/docbook" label="PS3.99" version="5.0" xml:id="PS3.99">
+  <title>PS3.99</title>
+  <subtitle>DICOM PS3.99 2026z - Synthetic Data Dictionary</subtitle>
+  <chapter label="A" status="1" xml:id="chapter_A">
+    <title>Invented Appendices</title>
+    <section label="A.1" status="2" xml:id="sect_A.1">
+      <title>Invented UID Values</title>
+      <para xml:id="para_A.1-1">An invented introduction that cites the UID tables.</para>
+      <table frame="box" label="A.1-1" rules="all" xml:id="table_A.1-1">
+        <caption>UID Values</caption>
+        <thead>
+          <tr>
+            <th><para>UID Value</para></th>
+            <th><para>UID Name</para></th>
+            <th><para>UID Keyword</para></th>
+            <th><para>UID Type</para></th>
+            <th><para>Part</para></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><para>1.2.840.10008.1.1</para></td>
+            <td><para>Invented Verification</para></td>
+            <td><para>InventedVerification</para></td>
+            <td><para>SOP Class UID</para></td>
+            <td><para>PS3.5</para></td>
+          </tr>
+          <tr>
+            <td><para xml:id="para_uid_ct">1.2.840.10008.5.1.4.1.1.1</para></td>
+            <td><para>Invented CT Image Storage</para></td>
+            <td><para>InventedCTImageStorage</para></td>
+            <td><para>SOP Class UID</para></td>
+            <td><para>PS3.4</para></td>
+          </tr>
+          <tr>
+            <td><para>1.2.840.10008..1</para></td>
+            <td><para>Invented Malformed Named</para></td>
+            <td><para>InventedMalformedNamed</para></td>
+            <td><para>SOP Class UID</para></td>
+            <td><para>PS3.5</para></td>
+          </tr>
+          <tr>
+            <td><para>not-a-uid</para></td>
+            <td/>
+            <td/>
+            <td/>
+            <td/>
+          </tr>
+        </tbody>
+      </table>
+      <table frame="box" label="A.1-2" rules="all" xml:id="table_A.1-2">
+        <caption>Invented UID List</caption>
+        <thead>
+          <tr>
+            <th><para>Invented Column</para></th>
+            <th><para>UID Column</para></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><para>Invented Alpha</para></td>
+            <td><para>1.2.840.10008.1.2.1</para></td>
+          </tr>
+          <tr>
+            <td><para>Invented Beta</para></td>
+            <td><para>1.2.840.10008.1.2.2</para></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </chapter>
+</book>

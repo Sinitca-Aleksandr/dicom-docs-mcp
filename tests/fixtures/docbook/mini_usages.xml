@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<book xmlns="http://docbook.org/ns/docbook" label="PS3.99" version="5.0" xml:id="PS3.99">
+  <title>PS3.99</title>
+  <subtitle>DICOM PS3.99 2026z - Synthetic Module Definitions</subtitle>
+  <chapter label="10" status="1" xml:id="chapter_10">
+    <title>Invented Macros</title>
+    <section label="10.1" status="2" xml:id="sect_10.1">
+      <title>Invented Person Identification Macro</title>
+      <para xml:id="para_10.1-1">An invented introduction that cites the macro attributes.</para>
+      <table frame="box" label="10-1" rules="all" xml:id="table_10-1">
+        <caption>Person Identification Macro Attributes</caption>
+        <thead>
+          <tr>
+            <th><para>Attribute Name</para></th>
+            <th><para>Tag</para></th>
+            <th><para>Type</para></th>
+            <th><para>Attribute Description</para></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><para>Invented Patient Name</para></td>
+            <td><para>(0010,0010)</para></td>
+            <td><para>1</para></td>
+            <td><para>An invented description of the name.</para></td>
+          </tr>
+          <tr>
+            <td><para>Invented Patient ID</para></td>
+            <td><para>(0010,0020)</para></td>
+            <td><para>2</para></td>
+            <td/>
+          </tr>
+          <tr>
+            <td colspan="3"><para><emphasis role="italic">&gt;Include <xref linkend="table_C.7-10" xrefstyle="select: label quotedtitle"/></emphasis></para></td>
+            <td/>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </chapter>
+  <chapter label="C" status="1" xml:id="chapter_C">
+    <title>Invented Module Definitions</title>
+    <section label="C.7.6.2" status="4" xml:id="sect_C.7.6.2">
+      <title>Image Plane Module</title>
+      <para xml:id="para_C.7.6.2-1">An invented introduction to the module.</para>
+      <table frame="box" label="C.7-10" rules="all" xml:id="table_C.7-10">
+        <caption>Image Plane Module Attributes</caption>
+        <thead>
+          <tr>
+            <th><para>Attribute Name</para></th>
+            <th><para>Tag</para></th>
+            <th><para>Type</para></th>
+            <th><para>Attribute Description</para></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><para>Invented Pixel Spacing</para></td>
+            <td><para>(0028,0030)</para></td>
+            <td><para>1</para></td>
+            <td><para>An invented description of the spacing.</para></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </chapter>
+</book>
