@@ -301,6 +301,22 @@ def test_split_prose_overlaps_consecutive_chunks() -> None:
         assert 1 <= shared <= 3
 
 
+def test_split_prose_overlapped_offsets_are_exact() -> None:
+    """With overlap, every offset points at the start of its returned chunk text."""
+    blocks = [" ".join(f"b{i}w{j}" for j in range(6)) for i in range(4)]
+    text = "\n\n".join(blocks)
+    chunks = split_prose(text, 8, 50.0, COUNTER)
+    assert len(chunks) == 4
+    overlaps = any(
+        first.split()[-length:] == second.split()[:length]
+        for (first, _), (second, _) in zip(chunks, chunks[1:], strict=False)
+        for length in range(1, 4)
+    )
+    assert overlaps
+    for chunk_text, offset in chunks:
+        assert text[offset : offset + len(chunk_text)] == chunk_text
+
+
 def test_split_prose_cap_holds_for_the_joined_chunk_text() -> None:
     """The cap is checked on the joined chunk text, not on the sum of the piece counts."""
     counter = HashTokenCounter()
@@ -328,6 +344,14 @@ def test_split_prose_rejects_invalid_overlap() -> None:
         split_prose("text", 10, 51.0, COUNTER)
     with pytest.raises(ValueError):
         split_prose("text", 10, -1.0, COUNTER)
+
+
+def test_split_prose_rejects_reserved_at_or_above_the_budget() -> None:
+    """A ``reserved_tokens`` filling or exceeding the budget raises instead of clamping."""
+    with pytest.raises(ValueError, match="reserved_tokens"):
+        split_prose("text", 10, 0.0, COUNTER, reserved_tokens=10)
+    with pytest.raises(ValueError, match="max_tokens"):
+        split_prose("text", 10, 0.0, COUNTER, reserved_tokens=11)
 
 
 def test_split_prose_zero_overlap_keeps_chunks_disjoint() -> None:
@@ -417,6 +441,14 @@ def test_build_chunks_front_matter_is_not_embedded() -> None:
     """A section with ``embed_prose`` False gives no narrative chunk."""
     section = _section("Front matter prose.", embed_prose=False)
     assert build_chunks(section, [], POLICY, COUNTER) == []
+
+
+def test_build_chunks_raises_when_the_header_fills_the_budget() -> None:
+    """A context header that reaches the budget raises instead of yielding over-budget chunks."""
+    section = _section("Some prose.", title=" ".join(f"w{i}" for i in range(20)))
+    policy = ChunkPolicy(max_tokens=12, overlap_pct=0.0)
+    with pytest.raises(ValueError, match="reserved_tokens"):
+        build_chunks(section, [], policy, COUNTER)
 
 
 # --- build_chunks: tables ---------------------------------------------------------------------
@@ -584,6 +616,18 @@ def test_build_chunks_content_hash_is_stable_and_distinct() -> None:
     assert len(first[0].content_hash) == 64
     other = build_chunks(_section("Different invented prose."), [], POLICY, COUNTER)
     assert first[0].content_hash != other[0].content_hash
+
+
+def test_build_chunks_content_hash_differs_when_only_ord_differs() -> None:
+    """Two chunks with the same part, section, kind and text hash differently when ``ord``
+    differs."""
+    section = _section("")
+    chunks = build_chunks(
+        section, [_usage(name="Same Name"), _usage(name="Same Name")], POLICY, COUNTER
+    )
+    assert chunks[0].text == chunks[1].text
+    assert chunks[0].ord != chunks[1].ord
+    assert chunks[0].content_hash != chunks[1].content_hash
 
 
 def test_build_chunks_ord_counts_from_zero_in_document_order() -> None:

@@ -67,7 +67,7 @@ class FakeEmbedding:
             matrix[index] = self._embed_text(text)
         return matrix
 
-    def _embed_text(self, text: str) -> np.ndarray:
+    def _embed_text(self, text: str) -> np.typing.NDArray[np.float32]:
         tokens = text.split() or [text]
         total = np.zeros(self.dim, dtype=np.float64)
         for token in tokens:

@@ -190,15 +190,21 @@ def split_prose(
     at sentence boundaries and a sentence that still does not fit at token boundaries.
     Consecutive chunks overlap by up to ``overlap_pct`` % of the smaller chunk's tokens, and
     every chunk stays within the budget with the overlap included. ``reserved_tokens`` reserves
-    room for a context header the caller adds later (plan §5.7). Every returned pair is
+    room for a context header the caller adds later (plan §5.7); ``reserved_tokens`` must be
+    below ``max_tokens``. Every returned pair is
     ``(chunk_text, start_char_offset_in_text)`` and ``chunk_text`` is an exact substring of
     ``text``. Empty text gives no chunks.
     """
     if not 0.0 <= overlap_pct <= 50.0:
         raise ValueError(f"overlap_pct must be within 0-50, got {overlap_pct}")
+    if reserved_tokens >= max_tokens:
+        raise ValueError(
+            f"reserved_tokens ({reserved_tokens}) must be below max_tokens ({max_tokens}), "
+            "the context header alone would fill or exceed the chunk budget"
+        )
     if not text.strip():
         return []
-    budget = max(1, max_tokens - reserved_tokens)
+    budget = max_tokens - reserved_tokens
     pieces = _pieces(text, budget, counter)
     return _pack(pieces, budget, overlap_pct, counter)
 
