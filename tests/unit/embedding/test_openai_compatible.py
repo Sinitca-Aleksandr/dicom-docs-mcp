@@ -7,8 +7,12 @@ real time either.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import threading
+import time
+from collections.abc import Sequence
 from typing import Any, Final
 
 import httpx
@@ -68,14 +72,30 @@ def _provider(
     )
 
 
+def _row_vector(text: str, dim: int) -> list[float]:
+    """Return a deterministic pseudo-vector unique per text; the raised first component keeps
+    every row away from zero, so L2 normalization stays informative."""
+    digest = hashlib.sha256(text.encode("utf-8")).digest()
+    vector = [float(digest[index % len(digest)]) for index in range(dim)]
+    vector[0] += 256.0
+    return vector
+
+
+def _expected_matrix(texts: Sequence[str]) -> np.typing.NDArray[np.float32]:
+    """Return the L2-normalized ``_row_vector`` rows of ``texts``, in input order."""
+    rows = np.asarray([_row_vector(text, DIM) for text in texts], dtype=np.float32)
+    norms = np.linalg.norm(rows, axis=1, keepdims=True)
+    return (rows / norms).astype(np.float32)
+
+
 def _success(request: httpx.Request, dim: int = DIM) -> httpx.Response:
-    """Return a 200 response with one constant vector per requested input."""
+    """Return a 200 response with one globally-unique vector per requested input."""
     payload: Any = json.loads(request.content)
-    inputs = payload["input"]
-    count = len(inputs) if isinstance(inputs, list) else 1
+    raw = payload["input"]
+    inputs: list[str] = raw if isinstance(raw, list) else [raw]
     data = [
-        {"index": index, "object": "embedding", "embedding": [float(index + 1)] * dim}
-        for index in range(count)
+        {"index": index, "object": "embedding", "embedding": _row_vector(text, dim)}
+        for index, text in enumerate(inputs)
     ]
     return httpx.Response(200, json={"object": "list", "data": data, "model": "test-embedding"})
 
@@ -88,24 +108,27 @@ def _mock(respx_mock: respx.MockRouter, side_effect: Any = None, **response: Any
 
 
 def test_embed_batches_by_size(respx_mock: respx.MockRouter) -> None:
-    """Texts are split so that no request holds more than ``max_batch_size`` inputs."""
+    """Texts are split by ``max_batch_size`` and the rows come back in input order."""
     sleeps: list[float] = []
     route = _mock(respx_mock, side_effect=_success)
     provider = _provider(sleeps, _settings(max_batch_size=2, max_batch_tokens=1000))
-    matrix = provider.embed([f"text number {index}" for index in range(5)])
+    texts = [f"text number {index}" for index in range(5)]
+    matrix = provider.embed(texts)
     assert matrix.shape == (5, DIM)
     assert len(route.calls) == 3
     for call in route.calls:
         payload: Any = json.loads(call.request.content)
         assert len(payload["input"]) <= 2
+    assert len({tuple(_row_vector(text, DIM)) for text in texts}) == len(texts)
+    assert np.allclose(matrix, _expected_matrix(texts))
 
 
 def test_embed_batches_by_tokens(respx_mock: respx.MockRouter) -> None:
-    """Texts are split so that no request holds more than ``max_batch_tokens`` tokens."""
+    """Texts are split by ``max_batch_tokens`` and the rows come back in input order."""
     sleeps: list[float] = []
     route = _mock(respx_mock, side_effect=_success)
     provider = _provider(sleeps, _settings(max_batch_size=100, max_batch_tokens=1000))
-    texts = ["x" * 1500] * 5
+    texts = ["x" * 1498 + str(index) for index in range(5)]
     matrix = provider.embed(texts)
     assert matrix.shape == (5, DIM)
     assert len(route.calls) == 3
@@ -113,6 +136,8 @@ def test_embed_batches_by_tokens(respx_mock: respx.MockRouter) -> None:
         payload: Any = json.loads(call.request.content)
         tokens = sum(max(1, len(text) // 3) for text in payload["input"])
         assert tokens <= 1000
+    assert len({tuple(_row_vector(text, DIM)) for text in texts}) == len(texts)
+    assert np.allclose(matrix, _expected_matrix(texts))
 
 
 def test_single_text_over_the_token_budget_goes_alone(respx_mock: respx.MockRouter) -> None:
@@ -164,6 +189,27 @@ def test_429_without_retry_after_uses_the_default_backoff(respx_mock: respx.Mock
     provider.embed(["hello"])
     assert len(sleeps) == 1
     assert 0.5 <= sleeps[0] <= 1.0
+
+
+def test_429_retry_after_is_capped(respx_mock: respx.MockRouter) -> None:
+    """A huge ``Retry-After`` is capped so the provider never blocks for that long."""
+    sleeps: list[float] = []
+    state = {"calls": 0}
+
+    def side_effect(request: httpx.Request) -> httpx.Response:
+        state["calls"] += 1
+        if state["calls"] == 1:
+            return httpx.Response(
+                429, headers={"Retry-After": "3600"}, json={"error": {"message": "slow down"}}
+            )
+        return _success(request)
+
+    _mock(respx_mock, side_effect=side_effect)
+    provider = _provider(sleeps, _settings())
+    matrix = provider.embed(["hello"])
+    assert state["calls"] == 2
+    assert sleeps == [60.0]
+    assert matrix.shape == (1, DIM)
 
 
 def test_5xx_is_retried_until_max_retries_then_raises(respx_mock: respx.MockRouter) -> None:
@@ -237,7 +283,25 @@ def test_connection_error_is_retried_then_raises(respx_mock: respx.MockRouter) -
     assert len(route.calls) == 2
     assert len(sleeps) == 1
     assert exc_info.value.status is None
-    assert "connection error" in str(exc_info.value)
+    assert "transport error" in str(exc_info.value)
+
+
+def test_protocol_error_is_retried_then_raises(respx_mock: respx.MockRouter) -> None:
+    """A ``ProtocolError`` — a ``TransportError`` that is no connection error — is retried and
+    finally raises an ``EmbeddingError`` instead of escaping raw."""
+
+    def side_effect(request: httpx.Request) -> httpx.Response:
+        raise httpx.ProtocolError("protocol error")
+
+    route = _mock(respx_mock, side_effect=side_effect)
+    sleeps: list[float] = []
+    provider = _provider(sleeps, _settings(), max_retries=1)
+    with pytest.raises(EmbeddingError) as exc_info:
+        provider.embed(["hello"])
+    assert len(route.calls) == 2
+    assert len(sleeps) == 1
+    assert exc_info.value.status is None
+    assert "transport error" in str(exc_info.value)
 
 
 def test_429_with_a_large_body_truncates_the_excerpt(respx_mock: respx.MockRouter) -> None:
@@ -449,6 +513,48 @@ def test_close_releases_the_client(respx_mock: respx.MockRouter) -> None:
     provider.embed(["hello"])
     assert provider._client is not None
     assert len(route.calls) == 2
+
+
+def test_concurrent_first_embed_creates_exactly_one_client(
+    respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Concurrent first-use embeds build one httpx client: creation is locked (plan §7.4).
+
+    Eight threads are released together by a barrier; the fake constructor holds the creation
+    window open briefly so an unlocked check-then-act would build eight clients instead of one.
+    """
+    sleeps: list[float] = []
+    route = _mock(respx_mock, side_effect=_success)
+    provider = _provider(sleeps, _settings())
+    real_client = httpx.Client
+    created: list[httpx.Client] = []
+    errors: list[Exception] = []
+    gate = threading.Barrier(8)
+
+    def counting_client(*args: Any, **kwargs: Any) -> httpx.Client:
+        time.sleep(0.05)  # widen the creation window so the race is observable
+        client = real_client(*args, **kwargs)
+        created.append(client)
+        return client
+
+    def worker() -> None:
+        try:
+            gate.wait()
+            provider.embed(["hello"])
+        except Exception as exc:  # recorded and asserted on the main thread
+            errors.append(exc)
+
+    monkeypatch.setattr(httpx, "Client", counting_client)
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+    assert not errors
+    assert len(created) == 1
+    assert provider._client is not None
+    assert len(route.calls) == 8
 
 
 def test_invalid_constructor_arguments_raise() -> None:

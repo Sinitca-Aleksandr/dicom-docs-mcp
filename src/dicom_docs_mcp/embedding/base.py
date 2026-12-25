@@ -5,7 +5,9 @@
 provider of It8. :class:`HashTokenCounter` is the heuristic token counter of plan §5.6
 (one token per three characters) that stands in until a provider brings its own tokenizer;
 it also satisfies :class:`dicom_docs_mcp.index.chunker.TokenCounter` structurally.
-:class:`EmbeddingError` carries the details of a failed embedding call.
+:class:`EmbeddingError` carries the details of a failed embedding call, and
+:func:`l2_normalize` is the shared row-normalization helper every provider applies to the
+vectors it returns.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from typing import Final, Protocol, runtime_checkable
 
 import numpy as np
 
-__all__ = ["EmbeddingError", "EmbeddingProvider", "HashTokenCounter"]
+__all__ = ["EmbeddingError", "EmbeddingProvider", "HashTokenCounter", "l2_normalize"]
 
 _CHARS_PER_TOKEN: Final = 3
 """Characters per token of the heuristic counter of plan §5.6."""
@@ -98,3 +100,10 @@ class EmbeddingError(ValueError):
         self.status = status
         self.body_excerpt = body_excerpt[:_MAX_BODY_EXCERPT]
         self.request_id = request_id
+
+
+def l2_normalize(vectors: np.typing.NDArray[np.float32]) -> np.typing.NDArray[np.float32]:
+    """Return ``vectors`` with every row divided by its norm; zero-norm rows stay zero."""
+    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+    safe = np.where(norms > 0.0, norms, 1.0)
+    return (vectors / safe).astype(np.float32, copy=False)

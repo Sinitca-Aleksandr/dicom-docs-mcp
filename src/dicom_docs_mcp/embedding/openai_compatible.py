@@ -10,7 +10,9 @@ sleep callable and the monotonic clock are constructor arguments so tests wait f
 The vector dimension is ``embedding.openai_compatible.dimensions`` when it is positive; when
 it is ``0`` the dimension is discovered from the first response shape and cached — until
 then :attr:`dim` reports ``0``. The caller owns the lifecycle: ``close()`` releases the
-httpx client (It11 calls it on shutdown).
+httpx client (It11 calls it on shutdown). Client creation, closing and the discovered
+dimension are guarded by a lock, so concurrent first use creates exactly one client
+(plan §7.4: shared state is immutable or locked).
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import random
+import threading
 import time
 from collections.abc import Callable, Sequence
 from typing import Any, Final
@@ -26,7 +29,7 @@ import httpx
 import numpy as np
 
 from dicom_docs_mcp.config import OpenAICompatibleSettings
-from dicom_docs_mcp.embedding.base import EmbeddingError, HashTokenCounter
+from dicom_docs_mcp.embedding.base import EmbeddingError, HashTokenCounter, l2_normalize
 
 __all__ = ["OpenAICompatibleProvider"]
 
@@ -34,6 +37,9 @@ logger = logging.getLogger(__name__)
 
 _MAX_BACKOFF_SECONDS: Final = 30.0
 """Longest exponential backoff between two attempts, in seconds."""
+
+_MAX_RETRY_AFTER_SECONDS: Final = 60.0
+"""Longest ``Retry-After`` the provider waits out, in seconds; larger values are capped."""
 
 _JITTER_LOW: Final = 0.5
 """Lower bound of the random factor applied to the backoff."""
@@ -49,6 +55,7 @@ class OpenAICompatibleProvider:
         "provider_id",
         "_client",
         "_counter",
+        "_lock",
         "_max_retries",
         "_monotonic",
         "_random",
@@ -73,6 +80,7 @@ class OpenAICompatibleProvider:
     _settings: OpenAICompatibleSettings
     _counter: HashTokenCounter
     _client: httpx.Client | None
+    _lock: threading.Lock
     _max_retries: int
     _timeout_seconds: float
     _sleep: Callable[[float], None]
@@ -100,6 +108,7 @@ class OpenAICompatibleProvider:
         self._settings = settings
         self._counter = HashTokenCounter()
         self._client = None
+        self._lock = threading.Lock()
         self._max_retries = max_retries
         self._timeout_seconds = timeout_seconds
         self._sleep = sleep
@@ -135,13 +144,14 @@ class OpenAICompatibleProvider:
             self._post_batch([items[index] for index in batch]) for batch in self._batches(items)
         ]
         matrix = parts[0] if len(parts) == 1 else np.concatenate(parts)
-        return _l2_normalize(matrix)
+        return l2_normalize(matrix)
 
     def close(self) -> None:
         """Close the httpx client; the caller owns the provider and closes it on shutdown."""
-        if self._client is not None:
-            self._client.close()
-            self._client = None
+        with self._lock:
+            if self._client is not None:
+                self._client.close()
+                self._client = None
 
     def _batches(self, texts: Sequence[str]) -> list[list[int]]:
         """Group text indices into batches that respect both caps.
@@ -188,16 +198,17 @@ class OpenAICompatibleProvider:
                     f"{self._timeout_seconds:g} seconds; raise the timeout or check the "
                     "service"
                 ) from exc
-            except httpx.NetworkError as exc:
+            except httpx.TransportError as exc:
+                # NetworkError, ProtocolError, ProxyError, ... — everything below a timeout.
                 if attempt + 1 >= attempts:
                     raise EmbeddingError(
-                        f"the embedding request to {url} failed with a connection error "
+                        f"the embedding request to {url} failed with a transport error "
                         f"after {attempts} attempt(s) over "
                         f"{self._monotonic() - started:.1f} seconds: {exc}"
                     ) from exc
                 delay = self._backoff(attempt)
                 logger.warning(
-                    "the embedding request to %s hit a connection error, retrying in "
+                    "the embedding request to %s hit a transport error, retrying in "
                     "%.1f s (attempt %d of %d)",
                     url,
                     delay,
@@ -278,24 +289,31 @@ class OpenAICompatibleProvider:
             ) from exc
 
     def _check_dim(self, matrix: np.typing.NDArray[np.float32]) -> None:
-        """Validate the response width against the settings and cache the discovered one."""
+        """Validate the response width against the settings and cache the discovered one.
+
+        Locked: the discovered dimension is written exactly once, under the same lock that
+        guards the client (plan §7.4).
+        """
         width = int(matrix.shape[1])
-        if self._settings.dimensions > 0:
-            if width != self._settings.dimensions:
+        with self._lock:
+            if self._settings.dimensions > 0:
+                if width != self._settings.dimensions:
+                    raise EmbeddingError(
+                        f"the service returned {width}-dimensional vectors but "
+                        f"embedding.openai_compatible.dimensions is "
+                        f"{self._settings.dimensions}"
+                    )
+            elif self.dim == 0:
+                self.dim = width
+            elif width != self.dim:
                 raise EmbeddingError(
-                    f"the service returned {width}-dimensional vectors but "
-                    f"embedding.openai_compatible.dimensions is {self._settings.dimensions}"
+                    f"the service changed its vector dimension from {self.dim} to {width} "
+                    "between requests"
                 )
-        elif self.dim == 0:
-            self.dim = width
-        elif width != self.dim:
-            raise EmbeddingError(
-                f"the service changed its vector dimension from {self.dim} to {width} "
-                "between requests"
-            )
 
     def _retry_delay(self, attempt: int, response: httpx.Response) -> float:
-        """Seconds to wait before the next attempt: ``Retry-After`` on a 429, else backoff."""
+        """Seconds to wait before the next attempt: a capped ``Retry-After`` on a 429, else
+        the backoff."""
         if response.status_code == 429:
             retry_after = response.headers.get("retry-after")
             if retry_after is not None:
@@ -305,7 +323,7 @@ class OpenAICompatibleProvider:
                     pass
                 else:
                     if seconds >= 0:
-                        return seconds
+                        return min(seconds, _MAX_RETRY_AFTER_SECONDS)
         return self._backoff(attempt)
 
     def _backoff(self, attempt: int) -> float:
@@ -339,17 +357,17 @@ class OpenAICompatibleProvider:
         return None
 
     def _ensure_client(self) -> httpx.Client:
-        """Return the lazily created httpx client that carries the bearer token."""
-        if self._client is None:
-            self._client = httpx.Client(
-                timeout=self._timeout_seconds,
-                headers={"Authorization": f"Bearer {self._settings.api_key.get_secret_value()}"},
-            )
-        return self._client
+        """Return the lazily created httpx client that carries the bearer token.
 
-
-def _l2_normalize(matrix: np.typing.NDArray[np.float32]) -> np.typing.NDArray[np.float32]:
-    """Divide every row by its norm; zero-norm rows stay zero."""
-    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-    safe = np.where(norms > 0.0, norms, 1.0)
-    return (matrix / safe).astype(np.float32, copy=False)
+        Creation is locked: concurrent first use builds exactly one client, never two with
+        one leaked.
+        """
+        with self._lock:
+            if self._client is None:
+                self._client = httpx.Client(
+                    timeout=self._timeout_seconds,
+                    headers={
+                        "Authorization": f"Bearer {self._settings.api_key.get_secret_value()}"
+                    },
+                )
+            return self._client

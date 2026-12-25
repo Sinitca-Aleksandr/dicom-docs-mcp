@@ -35,7 +35,7 @@ from typing import Any, Final
 import numpy as np
 
 from dicom_docs_mcp.config import LocalEmbeddingSettings
-from dicom_docs_mcp.embedding.base import EmbeddingError, HashTokenCounter
+from dicom_docs_mcp.embedding.base import EmbeddingError, HashTokenCounter, l2_normalize
 
 __all__ = ["FastEmbedProvider"]
 
@@ -170,7 +170,7 @@ class FastEmbedProvider:
                 f"{self.dim}] for model {self.model_name!r}; the model registry and the "
                 "model disagree, check embedding.local.model"
             )
-        return _l2_normalize(matrix)
+        return l2_normalize(matrix)
 
     def close(self) -> None:
         """Drop the loaded model.
@@ -258,13 +258,6 @@ class FastEmbedProvider:
         if tokenizer is not None and hasattr(tokenizer, "encode_batch"):
             return tokenizer
         return None
-
-
-def _l2_normalize(matrix: np.typing.NDArray[np.float32]) -> np.typing.NDArray[np.float32]:
-    """Divide every row by its norm; zero-norm rows stay zero."""
-    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-    safe = np.where(norms > 0.0, norms, 1.0)
-    return (matrix / safe).astype(np.float32, copy=False)
 
 
 def _model_files_digest(cache_dir: str) -> str:
