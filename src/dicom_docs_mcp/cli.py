@@ -354,6 +354,7 @@ def serve(
         if chosen not in ("stdio", "http"):
             _fail(f'transport must be "stdio" or "http", got {transport!r}', _USAGE_EXIT)
         manager = _make_manager(config)
+        lifecycle: ServerLifecycle | None = None
         try:
             context = ServerContext(config, manager)
             lifecycle = ServerLifecycle(context)
@@ -377,6 +378,10 @@ def serve(
             else:
                 mcp_server.run(transport="stdio", show_banner=False)
         finally:
+            # Stop the lifecycle first: a build job still running would otherwise touch the
+            # manager's readers while close() retires them (It15 reviewer finding #8).
+            if lifecycle is not None:
+                lifecycle.stop()
             manager.close()
 
 

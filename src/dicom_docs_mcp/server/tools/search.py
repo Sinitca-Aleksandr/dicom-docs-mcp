@@ -109,6 +109,10 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                 html_base_url=settings.source.html_base_url,
                 rrf_k=settings.search.rrf_k,
                 max_per_section=settings.search.max_per_section,
+                # The stored fingerprint of the leased index: when the provider's fingerprint
+                # differs (the model changed, a rebuild is pending) the search degrades to
+                # FTS-only instead of scoring against incompatible vectors (§5.12; It15).
+                index_fingerprint=handle.meta.get("embedding_fingerprint"),
             )
         finally:
             handle.close()

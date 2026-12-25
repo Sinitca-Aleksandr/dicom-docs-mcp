@@ -232,18 +232,45 @@ def _vector_leg(
     query: str,
     candidates: CandidateSet,
     n_top: int,
+    index_fingerprint: str | None = None,
 ) -> tuple[list[tuple[int, float]], _Degraded | None]:
     """Return the ``(chunk_id, similarity)`` vector leg, best first, and the degraded mode.
 
     ``"no_vectors"`` when the matrix holds no rows and ``"vector_unavailable"`` when the
-    provider fails on the query; the leg is then empty and the search stays keyword-only.
+    provider fails on the query, the stored ``index_fingerprint`` differs from the provider's
+    (the model changed while a rebuild is pending), or the query dimension differs from the
+    matrix; the leg is then empty and the search stays keyword-only.
     """
     if matrix.row_count == 0:
         return [], "no_vectors"
+    if index_fingerprint is not None:
+        try:
+            current = provider.fingerprint()
+        except OSError as exc:
+            logger.warning(
+                "cannot compute the provider fingerprint (%s); keeping the stored vectors", exc
+            )
+            current = index_fingerprint
+        if current != index_fingerprint:
+            logger.warning(
+                "the index was built with embedding fingerprint %s but the provider reports %s; "
+                "the search stays keyword-only until the rebuild finishes",
+                index_fingerprint,
+                current,
+            )
+            return [], "vector_unavailable"
     try:
         query_vector = provider.embed([query])[0]
     except EmbeddingError as exc:
         logger.warning("the embedding provider failed on the query: %s", exc)
+        return [], "vector_unavailable"
+    if query_vector.shape[0] != matrix.dim:
+        logger.warning(
+            "the query vector has dim %d but the index matrix has dim %d; the search stays "
+            "keyword-only until the rebuild finishes",
+            query_vector.shape[0],
+            matrix.dim,
+        )
         return [], "vector_unavailable"
     mask = _candidate_mask(reader, matrix, candidates)
     ids, similarities = matrix.top_k(query_vector, n_top, mask)
@@ -424,6 +451,7 @@ def hybrid_search(
     html_base_url: str = "",
     rrf_k: int = _RRF_K_DEFAULT,
     max_per_section: int = _MAX_PER_SECTION_DEFAULT,
+    index_fingerprint: str | None = None,
 ) -> SearchResult:
     """Fuse the vector and keyword retrievals into the §5.11 ``search_docs`` result.
 
@@ -432,15 +460,19 @@ def hybrid_search(
     the chunks of one section are capped at ``max_per_section`` (mirroring
     ``search.max_per_section``) and the best ``limit`` hits (clamped to 1..25) are returned.
     ``degraded`` says why the vector leg is missing: ``"no_vectors"`` when the matrix is empty
-    and ``"vector_unavailable"`` when the provider fails on the query. ``html_base_url`` builds
-    the deep links of the hits and the code matches; an empty base leaves them empty.
+    and ``"vector_unavailable"`` when the provider fails on the query or ``index_fingerprint``
+    (the ``embedding_fingerprint`` stored in the index ``meta``) differs from the provider's
+    fingerprint. ``html_base_url`` builds the deep links of the hits and the code matches; an
+    empty base leaves them empty.
     """
     if not query.strip():
         raise ValueError("the search query must not be empty")
     limit = max(1, min(limit, _LIMIT_MAX))
     n_top = max(_TOP_N_FLOOR, _TOP_N_FACTOR * limit)
     tags = find_tags(query)
-    vector_leg, degraded = _vector_leg(reader, matrix, provider, query, candidates, n_top)
+    vector_leg, degraded = _vector_leg(
+        reader, matrix, provider, query, candidates, n_top, index_fingerprint
+    )
     keyword_leg = _fts_leg(reader, query, tags, candidates, n_top)
 
     fused: dict[int, _Fused] = {}

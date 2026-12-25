@@ -9,6 +9,7 @@ The health route is **not** protected by the auth middleware (health checks are 
 
 from __future__ import annotations
 
+import hmac
 import logging
 from typing import Final
 
@@ -72,8 +73,14 @@ class BearerAuthMiddleware:
             await self.app(scope, receive, send)
             return
         headers = dict(scope.get("headers", []))
-        auth_header = headers.get(b"authorization", b"").decode("latin-1")
-        if not auth_header.startswith("Bearer ") or auth_header[7:] != self._expected:
+        # RFC 7235: the auth scheme is case-insensitive; the token is compared in constant time
+        # on the raw header bytes so a wrong token cannot be learned from response timing.
+        scheme, separator, token = headers.get(b"authorization", b"").partition(b" ")
+        if (
+            separator != b" "
+            or scheme.lower() != b"bearer"
+            or not hmac.compare_digest(token, self._expected.encode("utf-8"))
+        ):
             await self._unauthorized(scope, receive, send)
             return
         await self.app(scope, receive, send)

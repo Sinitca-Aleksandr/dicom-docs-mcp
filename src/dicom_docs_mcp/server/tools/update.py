@@ -172,11 +172,12 @@ def register(mcp: FastMCP, ctx: ServerContext, lifecycle: ServerLifecycle) -> No
             )
             return _render(ctx.fill(result, _active_key(ctx)))
 
-        # Best-effort edition check (updates the state file; never raises, §5.12).
-        lifecycle.check_edition()
+        # Best-effort edition check (updates the state file; never raises, §5.12). It runs on a
+        # worker thread so a slow or failing network call never blocks the event loop.
+        await anyio.to_thread.run_sync(lifecycle.check_edition)
         previous_edition = ctx.edition()
 
-        job, error = lifecycle.start_build(force=force)
+        job, outcome, error = lifecycle.start_build(force=force)
         if job is None:
             if error is None:
                 result = UpdateResult(
@@ -219,7 +220,8 @@ def register(mcp: FastMCP, ctx: ServerContext, lifecycle: ServerLifecycle) -> No
             )
             return _render(ctx.fill(result, _active_key(ctx)))
 
-        outcome = lifecycle.build_outcome
+        # The holder captured at start: a forced second build started meanwhile would have
+        # replaced ``lifecycle.build_outcome``, silently losing ``changed`` (It15 reviewer #7).
         changed: UpdateChanged | None = None
         if outcome is not None and outcome.result is not None:
             build_result = outcome.result

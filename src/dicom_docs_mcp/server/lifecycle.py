@@ -13,15 +13,27 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
-from dicom_docs_mcp.index.jobs import Job, JobBusyError, JobRunner, ProgressFn
+from dicom_docs_mcp.index.jobs import (
+    JOB_STATE_KEY,
+    Job,
+    JobBusyError,
+    JobRunner,
+    ProgressFn,
+    load_job_state,
+)
 from dicom_docs_mcp.index.manager import BuildReason
 from dicom_docs_mcp.index.pipeline import BuildResult
 from dicom_docs_mcp.server.context import ServerContext
-from dicom_docs_mcp.source.check import EditionCheck, check_remote_edition, load_state
+from dicom_docs_mcp.source.check import (
+    EditionCheck,
+    check_remote_edition,
+    load_state,
+    merge_save_state,
+)
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -29,6 +41,9 @@ if TYPE_CHECKING:
 __all__ = ["ServerLifecycle"]
 
 logger: Final = logging.getLogger("dicom_docs_mcp.server.lifecycle")
+
+_STALE_JOB_ERROR: Final = "interrupted: the previous process ended before the job finished"
+"""Error recorded when :meth:`ServerLifecycle._reconcile_stale_job` finalizes a crashed job."""
 
 
 @dataclass(slots=True)
@@ -46,7 +61,17 @@ class ServerLifecycle:
     tool. The clock (:attr:`now`) and sleep (:attr:`sleep`) are injectable for tests.
     """
 
-    __slots__ = ("_ctx", "_job", "_lock", "_mcp", "_now", "_outcome", "_runner", "_sleep")
+    __slots__ = (
+        "_ctx",
+        "_job",
+        "_lock",
+        "_mcp",
+        "_now",
+        "_outcome",
+        "_runner",
+        "_sleep",
+        "_startup_done",
+    )
 
     _ctx: ServerContext
     _runner: JobRunner
@@ -56,6 +81,7 @@ class ServerLifecycle:
     _job: Job | None
     _outcome: _BuildOutcome | None
     _mcp: FastMCP | None
+    _startup_done: threading.Event
 
     def __init__(
         self,
@@ -74,6 +100,7 @@ class ServerLifecycle:
         self._job = None
         self._outcome = None
         self._mcp = None
+        self._startup_done = threading.Event()
 
     @property
     def now(self) -> Callable[[], datetime]:
@@ -93,7 +120,8 @@ class ServerLifecycle:
 
     @property
     def build_outcome(self) -> _BuildOutcome | None:
-        """The outcome holder of the last build started by this lifecycle."""
+        """The outcome holder of the last build started by this lifecycle; a later build replaces
+        it, so callers that started a build should keep the holder :meth:`start_build` returned."""
         with self._lock:
             return self._outcome
 
@@ -104,20 +132,80 @@ class ServerLifecycle:
     def start(self) -> None:
         """Run the §5.12 startup sequence; every step is non-blocking.
 
-        Checks :meth:`~dicom_docs_mcp.index.manager.IndexManager.needs_build` and starts the build
-        job when one is due (including ``config_changed``), queues the edition check when
-        ``update.check_on_start`` is set, and warms up the embedding provider — all on daemon
-        threads so the caller (and ``initialize``) returns immediately.
+        The whole sequence runs on a startup daemon thread: reconcile a stale job state, check
+        :meth:`~dicom_docs_mcp.index.manager.IndexManager.needs_build` (whose first call may hash
+        the model cache and must not push ``initialize`` past the 2 s budget, §5.12), start the
+        build job when one is due (including ``config_changed``), queue the edition check when
+        ``update.check_on_start`` is set, and warm up the embedding provider.
         """
-        reason = self._ctx.manager.needs_build()
-        if reason is not None:
-            logger.info("startup: build due (%s); starting in the background", reason)
-            self._start_build(reason)
-        self._queue_edition_check()
+        threading.Thread(target=self._startup, name="dicom-docs-startup", daemon=True).start()
+
+    def wait_for_startup(self, timeout: float | None = None) -> bool:
+        """Return whether the startup sequence finished within ``timeout`` seconds."""
+        return self._startup_done.wait(timeout)
+
+    def _startup(self) -> None:
+        """The §5.12 startup sequence on the startup thread; it never raises."""
+        try:
+            self._reconcile_stale_job()
+            reason = self._ctx.manager.needs_build()
+            if reason is not None:
+                logger.info("startup: build due (%s); starting in the background", reason)
+                self._start_build(reason)
+            self._queue_edition_check()
+        except Exception:
+            logger.exception("the startup sequence failed")
+        finally:
+            self._startup_done.set()
         threading.Thread(target=self._warm_up, name="dicom-docs-warmup", daemon=True).start()
 
-    def _start_build(self, reason: BuildReason | None, *, force: bool = False) -> Job | None:
-        """Start the build on the job runner; returns ``None`` when a job is already running."""
+    def _reconcile_stale_job(self) -> None:
+        """Finalize a job state a crashed process left unfinished (``finished_at=None``).
+
+        Such a state would make :meth:`ServerContext.not_ready_error` and ``get_status`` report a
+        phantom ``building`` job forever. A fresh :class:`JobRunner` holds no in-memory job, so an
+        unfinished persisted state at startup can only come from a previous process; it is finalized
+        with an ``interrupted`` error through the shared locked merge-save.
+
+        Cross-process *staging* exclusivity (``serve`` plus a concurrent ``init --no-wait`` or a
+        second server building into the same ``<key>.staging``) stays a deferred larger effort —
+        It13 already deferred real cross-process background builds — so only the stale state is
+        reconciled here, not the staging directory.
+        """
+        live = self._runner.job
+        if live is not None and not live.finished:
+            return
+        try:
+            persisted = load_job_state(self._ctx.config.state_path)
+            if persisted is None or persisted.finished_at is not None:
+                return
+            reconciled = replace(
+                persisted, finished_at=self._now().isoformat(), error=_STALE_JOB_ERROR
+            )
+            merge_save_state(self._ctx.config.state_path, {JOB_STATE_KEY: reconciled.to_json()})
+            logger.warning("reconciled a build job a previous process left unfinished")
+        except Exception:
+            logger.warning("could not reconcile the stale job state", exc_info=True)
+
+    def stop(self, timeout: float = 10.0) -> None:
+        """Best-effort shutdown: wait for the in-flight build job so its daemon thread stops
+        using the manager before ``IndexManager.close()`` retires the readers; never raises."""
+        job = self.job
+        if job is None or job.finished:
+            return
+        logger.info("waiting up to %.0f s for the build job before shutdown", timeout)
+        if not job.wait(timeout):
+            logger.warning(
+                "the build job is still running after %.0f s; its daemon thread ends with the "
+                "process",
+                timeout,
+            )
+
+    def _start_build(
+        self, reason: BuildReason | None, *, force: bool = False
+    ) -> tuple[Job | None, _BuildOutcome | None]:
+        """Start the build on the job runner; returns ``(job, outcome)``, ``(None, None)`` when a
+        job is already running."""
         outcome = _BuildOutcome()
 
         def run(progress: ProgressFn) -> None:
@@ -132,11 +220,11 @@ class ServerLifecycle:
             job = self._runner.run(run)
         except JobBusyError:
             logger.info("a build job is already running; skipping the startup build")
-            return None
+            return None, None
         with self._lock:
             self._job = job
             self._outcome = outcome
-        return job
+        return job, outcome
 
     def _queue_edition_check(self) -> None:
         """Queue the edition check on a daemon thread when ``update.check_on_start`` is set.
@@ -202,16 +290,20 @@ class ServerLifecycle:
             logger.exception("the edition check raised unexpectedly")
             return None
 
-    def start_build(self, *, force: bool = False) -> tuple[Job | None, str | None]:
-        """Start a background build; returns ``(job, error_message)``.
+    def start_build(
+        self, *, force: bool = False
+    ) -> tuple[Job | None, _BuildOutcome | None, str | None]:
+        """Start a background build; returns ``(job, outcome, error_message)``.
 
         ``job`` is ``None`` when a job is already running or no build is due (and ``force`` is
-        false). ``error_message`` describes why no job was started, or ``None`` on success.
+        false). ``outcome`` is the holder of THIS build's :class:`BuildResult` — callers should
+        read it instead of :attr:`build_outcome`, which a later build replaces. ``error_message``
+        describes why no job was started, or ``None`` on success.
         """
         reason = self._ctx.manager.needs_build()
         if reason is None and not force:
-            return None, None
-        job = self._start_build(reason, force=force)
+            return None, None, None
+        job, outcome = self._start_build(reason, force=force)
         if job is None:
-            return None, "a build job is already running"
-        return job, None
+            return None, None, "a build job is already running"
+        return job, outcome, None

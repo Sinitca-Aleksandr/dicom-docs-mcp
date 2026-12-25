@@ -11,11 +11,12 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Mapping
+import threading
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
@@ -23,9 +24,35 @@ from dicom_docs_mcp.config import LoadedConfig
 from dicom_docs_mcp.source.discovery import discover
 from dicom_docs_mcp.source.errors import SourceError
 
-__all__ = ["EditionCheck", "check_remote_edition", "load_state", "save_state"]
+__all__ = [
+    "EditionCheck",
+    "check_remote_edition",
+    "load_state",
+    "merge_save_state",
+    "save_state",
+]
 
 LOG = logging.getLogger("dicom_docs_mcp.source.check")
+
+_STATE_LOCK: Final = threading.Lock()
+"""Serializes the load-merge-save of ``state.json`` so an edition check and a build job writer
+(:class:`dicom_docs_mcp.index.jobs.JobRunner`) cannot clobber each other's keys."""
+
+
+def merge_save_state(path: Path, updates: Mapping[str, Any], *, drop: Sequence[str] = ()) -> None:
+    """Merge ``updates`` into the state on disk and save it atomically, under :data:`_STATE_LOCK`.
+
+    The read happens inside the lock, so a stale snapshot taken by a caller never overwrites keys
+    another writer persisted meanwhile (the It15 interleaving of an edition check and a job state
+    save); ``drop`` names keys the merge removes (``"error"`` after a successful check). Raises
+    what :func:`save_state` raises; callers turn it into a warning or an ``error`` field.
+    """
+    with _STATE_LOCK:
+        merged: dict[str, Any] = load_state(path)
+        merged.update(updates)
+        for key in drop:
+            merged.pop(key, None)
+        save_state(path, merged)
 
 
 @dataclass(frozen=True)
@@ -117,11 +144,12 @@ def check_remote_edition(
 ) -> EditionCheck:
     """Check the remote edition, honouring the update interval, and persist the result.
 
-    ``state`` is the current state (TTL hit and merge base); ``now`` is the injected clock.
-    When the cached ``checked_at`` is younger than ``update.check_interval_hours`` the cached
-    result is returned without a network call. Otherwise the source is discovered; a failure is
-    reported through ``error`` and never raised. ``client`` is an ``httpx.Client`` the caller owns
-    (one is built and closed when it is ``None``).
+    ``state`` is the current state (the TTL hit source and the previous-edition base); ``now`` is
+    the injected clock. The persist merges into the state ON DISK under the shared lock, so a
+    concurrent job-state writer is never clobbered. When the cached ``checked_at`` is younger
+    than ``update.check_interval_hours`` the cached result is returned without a network call.
+    Otherwise the source is discovered; a failure is reported through ``error`` and never raised.
+    ``client`` is an ``httpx.Client`` the caller owns (one is built and closed when it is ``None``).
     """
     interval = timedelta(hours=config.settings.update.check_interval_hours)
     checked_at = state.get("checked_at")
@@ -153,15 +181,18 @@ def check_remote_edition(
     previous = state.get("edition")
     changed = not isinstance(previous, str) or remote_edition != previous
     stamp = _iso(now)
-    new_state: dict[str, Any] = {
-        **state,
-        "edition": remote_edition,
-        "checked_at": stamp,
-        "base_url": config.settings.source.base_url,
-    }
-    new_state.pop("error", None)
     try:
-        save_state(config.state_path, new_state)
+        # The merge runs under the shared state lock against the state ON DISK, so a job state
+        # persisted after the caller's snapshot survives (It15 reviewer finding #2).
+        merge_save_state(
+            config.state_path,
+            {
+                "edition": remote_edition,
+                "checked_at": stamp,
+                "base_url": config.settings.source.base_url,
+            },
+            drop=("error",),
+        )
     except (OSError, TypeError, ValueError) as exc:
         return EditionCheck(
             remote_edition=remote_edition,

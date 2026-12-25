@@ -19,6 +19,7 @@ from fastmcp import FastMCP
 from typer.testing import CliRunner, Result
 
 from dicom_docs_mcp import cli
+from dicom_docs_mcp.server.http import BearerAuthMiddleware
 from dicom_docs_mcp.server.lifecycle import ServerLifecycle
 
 CONFIG_TOML: Final = """\
@@ -137,6 +138,36 @@ def test_serve_invalid_transport_is_a_usage_error(
     result = _serve(runner, config_path, "--transport", "carrier-pigeon")
     assert result.exit_code == 2
     assert recorded_run == []
+
+
+def test_serve_http_without_a_token_passes_no_middleware(
+    runner: CliRunner, tmp_path: Path, recorded_run: list[dict[str, Any]]
+) -> None:
+    """Without ``server.auth_token`` the http transport gets no middleware (It15 reviewer #9b)."""
+    config_path = _write_config(tmp_path)
+    result = _serve(runner, config_path, "--transport", "http")
+    assert result.exit_code == 0, result.stderr
+    assert recorded_run[0]["middleware"] is None
+
+
+def test_serve_http_passes_bearer_middleware_with_a_token(
+    runner: CliRunner, tmp_path: Path, recorded_run: list[dict[str, Any]]
+) -> None:
+    """With ``server.auth_token`` set, ``serve`` passes the bearer middleware to ``mcp.run``.
+
+    The http-level 401 for a missing or wrong token is covered end-to-end by
+    ``test_http_app_bearer_gate_end_to_end`` in ``test_lifecycle.py``; this asserts the wiring
+    of the middleware kwarg itself (It15 reviewer #9b).
+    """
+    config_path = tmp_path / "dicom-docs-mcp.toml"
+    config_path.write_text(CONFIG_TOML + '\n[server]\nauth_token = "s3cret"\n', encoding="utf-8")
+    result = _serve(runner, config_path, "--transport", "http")
+    assert result.exit_code == 0, result.stderr
+    middleware = recorded_run[0]["middleware"]
+    assert isinstance(middleware, list) and len(middleware) == 1
+    wrapped = middleware[0]
+    assert wrapped.cls is BearerAuthMiddleware
+    assert wrapped.kwargs["token"].get_secret_value() == "s3cret"
 
 
 def test_serve_kwargs_are_accepted_by_the_locked_fastmcp(

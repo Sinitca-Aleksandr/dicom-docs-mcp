@@ -598,6 +598,61 @@ def test_hybrid_degraded_provider_fails(corpus_a: _CorpusA) -> None:
     assert all(hit.similarity is None for hit in result.hits)
 
 
+def test_hybrid_degraded_dim_mismatch(corpus_a: _CorpusA) -> None:
+    """A provider whose dimension differs from the matrix degrades to the keyword leg alone.
+
+    This is the model-change window of plan §5.12 (It15): the config fingerprint changed, a
+    rebuild is pending, but the old index is still queryable with FTS only.
+    """
+    candidates = resolve_filters(corpus_a.reader, modality="CT")
+    result = hybrid_search(
+        corpus_a.reader, corpus_a.matrix, FixedProvider(), "CT image", candidates, 5
+    )
+    assert result.degraded == "vector_unavailable"
+    assert result.hits
+    assert all("vector" not in hit.sources for hit in result.hits)
+    assert all(hit.similarity is None for hit in result.hits)
+
+
+def test_hybrid_degraded_fingerprint_mismatch(corpus_a: _CorpusA) -> None:
+    """A provider whose fingerprint differs from the index's degrades to the keyword leg alone.
+
+    The same-dimension model-change window of It15 (reviewer finding #4): the dim guard cannot
+    see a model swap with equal dimension, the stored ``embedding_fingerprint`` does.
+    """
+    candidates = resolve_filters(corpus_a.reader)
+    result = hybrid_search(
+        corpus_a.reader,
+        corpus_a.matrix,
+        corpus_a.provider,
+        "CT image",
+        candidates,
+        5,
+        index_fingerprint="e" * 64,
+    )
+    assert result.degraded == "vector_unavailable"
+    assert result.hits
+    assert all("vector" not in hit.sources for hit in result.hits)
+    assert all(hit.similarity is None for hit in result.hits)
+
+
+def test_hybrid_matching_fingerprint_keeps_the_vector_leg(corpus_a: _CorpusA) -> None:
+    """The fingerprint the active provider reports keeps the vector leg (§5.12; It15)."""
+    candidates = resolve_filters(corpus_a.reader)
+    result = hybrid_search(
+        corpus_a.reader,
+        corpus_a.matrix,
+        corpus_a.provider,
+        "CT image",
+        candidates,
+        5,
+        index_fingerprint=corpus_a.provider.fingerprint(),
+    )
+    assert result.degraded is None
+    assert any("vector" in hit.sources for hit in result.hits)
+    assert any(hit.similarity is not None for hit in result.hits)
+
+
 def test_hybrid_degraded_no_vectors(corpus_a: _CorpusA, tmp_path: Path) -> None:
     """An empty vector matrix degrades the search to the keyword leg alone."""
     empty = tmp_path / "empty.f32"

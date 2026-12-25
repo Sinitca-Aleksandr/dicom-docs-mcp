@@ -4,9 +4,8 @@
 :class:`Job`: the current stage, a monotonic ``done`` count, the total, the last message, the start
 and finish times and the error when the function raised. One job runs at a time — a second
 :meth:`JobRunner.run` raises :class:`JobBusyError`. The state is persisted to ``state.json`` under
-the distinct key ``"job"`` through :func:`dicom_docs_mcp.source.check.load_state` /
-:func:`~dicom_docs_mcp.source.check.save_state`, so an edition check and a build share the file;
-the job read-modify-write runs under :data:`_PERSIST_LOCK` and the file is written atomically.
+the distinct key ``"job"`` through :func:`dicom_docs_mcp.source.check.merge_save_state`, the shared
+locked load-merge-save of the file, so an edition check and a build cannot clobber each other.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
-from dicom_docs_mcp.source.check import load_state, save_state
+from dicom_docs_mcp.source.check import load_state, merge_save_state
 
 __all__ = ["ProgressFn", "JobBusyError", "Job", "JobRunner", "JobState", "load_job_state"]
 
@@ -30,10 +29,6 @@ ProgressFn = Callable[[int, int, str], None]
 
 JOB_STATE_KEY: Final = "job"
 """Key of the job state inside ``state.json`` (distinct from the edition-check keys)."""
-
-_PERSIST_LOCK: Final = threading.Lock()
-"""Serializes the load-merge-save of ``state.json`` so two job writers cannot clobber each other;
-:func:`dicom_docs_mcp.source.check.save_state` callers share the file but not this lock."""
 
 
 def _utc_now() -> str:
@@ -211,6 +206,12 @@ class JobRunner:
         ).start()
         return job
 
+    @property
+    def job(self) -> Job | None:
+        """Return the current or last job of this runner, ``None`` when none was started."""
+        with self._lock:
+            return self._job
+
     def _work(self, fn: Callable[[ProgressFn], None], job: Job) -> None:
         """Run the job function, turning any exception into the ``error`` of the state; the job
         finishes even on a ``BaseException`` so the runner never stays busy."""
@@ -225,17 +226,15 @@ class JobRunner:
 
     def _persist_job(self, job: Job) -> None:
         """Write the job state under the ``"job"`` key of ``state.json``, keeping other keys;
-        the read-modify-write runs under :data:`_PERSIST_LOCK` so concurrent job writers merge
-        instead of clobbering."""
+        the load-merge-save runs under the shared :data:`dicom_docs_mcp.source.check._STATE_LOCK`
+        (inside :func:`~dicom_docs_mcp.source.check.merge_save_state`) so an edition check or
+        another job writer merging meanwhile cannot clobber the state."""
         if not self._persist:
             return
-        with _PERSIST_LOCK:
-            try:
-                state = load_state(self._state_path)
-                state[JOB_STATE_KEY] = job.state.to_json()
-                save_state(self._state_path, state)
-            except (OSError, TypeError, ValueError) as exc:
-                logger.warning("could not persist the job state to %s: %s", self._state_path, exc)
+        try:
+            merge_save_state(self._state_path, {JOB_STATE_KEY: job.state.to_json()})
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning("could not persist the job state to %s: %s", self._state_path, exc)
 
 
 def load_job_state(path: Path) -> JobState | None:

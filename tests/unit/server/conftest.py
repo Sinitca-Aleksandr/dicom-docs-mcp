@@ -50,14 +50,19 @@ filter of §5.11 has an observable effect (plan It14)."""
 EDITION: Final = "2026z"
 """Edition code of the corpus."""
 
-FINGERPRINT: Final = "f" * 64
-"""Embedding fingerprint written into the READY file."""
-
 DIM: Final = 8
 """Vector dimension of the corpus."""
 
 KEY: Final = "2026z-aaaaaaaa"
 """Index key the pointer names; the index is built at ``index_dir / KEY``."""
+
+FINGERPRINT: Final = FakeEmbedding(dim=DIM, seed=1).fingerprint()
+"""Embedding fingerprint of the corpus provider, written into ``meta`` and ``READY``.
+
+The It15 fingerprint guard compares it with ``provider.fingerprint()`` on every server search, so
+the corpus must carry the fingerprint of the very provider the tests query with — a mismatch would
+degrade every search to FTS-only.
+"""
 
 TAG_INT: Final = 0x00100010
 """The invented data element tag ``(0010,0010)`` used across the corpus."""
