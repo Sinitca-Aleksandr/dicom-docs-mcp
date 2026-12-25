@@ -15,7 +15,16 @@ import pytest
 
 PACKAGE_DIR = Path(__file__).resolve().parents[3] / "src" / "dicom_docs_mcp" / "domain"
 
-PURE_IMPORT_ROOTS = {"__future__", "re", "dataclasses", "enum", "typing", "collections", "types"}
+PURE_IMPORT_ROOTS = {
+    "__future__",
+    "re",
+    "dataclasses",
+    "difflib",
+    "enum",
+    "typing",
+    "collections",
+    "types",
+}
 """Top-level modules the domain package may import: pure computation only."""
 
 PURE_PROJECT_IMPORTS = {"dicom_docs_mcp.constants"}
