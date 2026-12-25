@@ -17,7 +17,13 @@ import pytest
 
 from dicom_docs_mcp.config import LoadedConfig, load_config
 from dicom_docs_mcp.source.discovery import EditionInfo, RemoteFile
-from dicom_docs_mcp.source.downloader import DownloadReport
+from dicom_docs_mcp.source.downloader import (
+    DownloadReport,
+    Manifest,
+    ManifestEntry,
+    save_manifest,
+    sha256_of,
+)
 
 EDITION: Final = "2026z"
 """Edition code of the synthetic corpus."""
@@ -115,9 +121,10 @@ def _registry_xml(rows: int) -> str:
 """
 
 
-def _iod_xml(iod_count: int) -> str:
+def _iod_xml(iod_count: int, cid_count: int = 0) -> str:
     """Return an IOD part with one module, two macros (one Include edge), ``iod_count`` IOD
-    modules tables and a SOP class table pointing at the first IOD section."""
+    modules tables, a SOP class table pointing at the first IOD section and ``cid_count``
+    invented CID sections (``sect_CID_<n>``) for the context-group chunking tests."""
     modules = """    <section label="C.7.6" status="3" xml:id="sect_C.7.6">
       <title>Invented Image Modules</title>
       <section label="C.7.6.2" status="4" xml:id="sect_C.7.6.2">
@@ -296,6 +303,22 @@ def _iod_xml(iod_count: int) -> str:
         </tbody>
       </table>
     </section>"""
+    cid_sections = "\n".join(
+        f"""    <section label="D.{index}" status="3" xml:id="sect_CID_{index}">
+      <title>Invented Coding Scheme {index}</title>
+      <para xml:id="para_CID_{index}">CID {index} prose marker CIDPROSE{index}.</para>
+    </section>"""
+        for index in range(1, cid_count + 1)
+    )
+    cid_chapter = (
+        f"""  <chapter label="D" status="1" xml:id="chapter_D">
+    <title>Invented Coding Systems</title>
+{cid_sections}
+  </chapter>
+"""
+        if cid_count
+        else ""
+    )
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <book xmlns="http://docbook.org/ns/docbook" label="PS3.03" version="5.0" xml:id="PS3.03">
   <title>PS3.03</title>
@@ -312,7 +335,7 @@ def _iod_xml(iod_count: int) -> str:
     <title>Invented Service Classes</title>
 {sop}
   </chapter>
-</book>
+{cid_chapter}</book>
 """
 
 
@@ -320,14 +343,16 @@ def _iod_xml(iod_count: int) -> str:
 def build_corpus():
     """Return a factory writing the synthetic corpus into ``directory``."""
 
-    def _build(directory: Path, *, registry_rows: int = 200, iod_count: int = 3) -> Corpus:
+    def _build(
+        directory: Path, *, registry_rows: int = 200, iod_count: int = 3, cid_count: int = 0
+    ) -> Corpus:
         directory.mkdir(parents=True, exist_ok=True)
         registry = directory / "part06" / "part06.xml"
         registry.parent.mkdir(parents=True, exist_ok=True)
         registry.write_text(_registry_xml(registry_rows), encoding="utf-8")
         iods = directory / "part03" / "part03.xml"
         iods.parent.mkdir(parents=True, exist_ok=True)
-        iods.write_text(_iod_xml(iod_count), encoding="utf-8")
+        iods.write_text(_iod_xml(iod_count, cid_count), encoding="utf-8")
         return Corpus(
             EDITION,
             directory,
@@ -345,11 +370,17 @@ def source_hooks():
     """Return a factory of offline ``(counters, discover, download)`` hooks serving a corpus.
 
     ``fail_download`` makes the download hook raise instead of copying the corpus, so a test can
-    inject a failure at the download stage.
+    inject a failure at the download stage. ``with_manifest`` makes the download hook write a
+    ``manifest.json`` with the SHA-256 and size of every copied file, so the pipeline's
+    ``_sync_parts`` UPDATE path runs in a test.
     """
 
     def _make(
-        corpus: Corpus, config: LoadedConfig, *, fail_download: bool = False
+        corpus: Corpus,
+        config: LoadedConfig,
+        *,
+        fail_download: bool = False,
+        with_manifest: bool = False,
     ) -> tuple[dict[str, int], Any, Any]:
         counters = {"discover": 0, "download": 0}
 
@@ -379,10 +410,30 @@ def source_hooks():
             if fail_download:
                 raise RuntimeError("the source is unreachable")
             edition_dir = Path(xml_dir) / info.edition
+            entries: list[ManifestEntry] = []
             for item in corpus.files:
                 dest = edition_dir / item.rel_path
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(corpus.directory / item.rel_path, dest)
+                entries.append(
+                    ManifestEntry(
+                        name=Path(item.rel_path).stem,
+                        part=item.part,
+                        rel_path=item.rel_path,
+                        bytes=dest.stat().st_size,
+                        sha256=sha256_of(dest),
+                    )
+                )
+            if with_manifest:
+                save_manifest(
+                    edition_dir,
+                    Manifest(
+                        edition=info.edition,
+                        base_url=info.base_url,
+                        fetched_at="2026-01-01T00:00:00+00:00",
+                        files=tuple(sorted(entries, key=lambda entry: entry.rel_path)),
+                    ),
+                )
             report = DownloadReport(
                 downloaded=[Path(item.rel_path).stem for item in corpus.files],
                 bytes_downloaded=len(corpus.files),

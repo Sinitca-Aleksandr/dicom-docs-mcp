@@ -28,7 +28,11 @@ from dicom_docs_mcp.index.pipeline import (
     IndexSpec,
 )
 from dicom_docs_mcp.index.reader import IndexReader
+from dicom_docs_mcp.index.schema import DB_FILE_NAME
 from dicom_docs_mcp.index.validate import validate_index
+from dicom_docs_mcp.index.vectors import VECTOR_FILE_NAME
+from dicom_docs_mcp.source.discovery import EditionInfo
+from dicom_docs_mcp.source.downloader import sha256_of
 
 DIM: Final = 8
 """Dimension of the fake provider vectors."""
@@ -58,17 +62,23 @@ def _extract_hook(corpus: Any, counters: dict[str, int], fail_parts: set[str] | 
 
 
 class FlakyEmbedding:
-    """A :class:`FakeEmbedding` wrapper that raises on the ``fail_on_call``-th embed call."""
+    """A :class:`FakeEmbedding` wrapper that raises on the ``fail_on_call``-th embed call or the
+    ``fail_on_count``-th ``count_tokens`` call."""
 
     provider_id: str = "fake"
     model_name: str = "flaky"
     max_tokens: int | None = None
 
-    def __init__(self, dim: int = DIM, fail_on_call: int = 2) -> None:
-        """Wrap a fake provider of ``dim``; the ``fail_on_call``-th call raises ``RuntimeError``."""
+    def __init__(
+        self, dim: int = DIM, fail_on_call: int = 2, fail_on_count: int | None = None
+    ) -> None:
+        """Wrap a fake provider of ``dim``; the ``fail_on_call``-th embed call and the
+        ``fail_on_count``-th ``count_tokens`` call raise ``RuntimeError``."""
         self._inner = FakeEmbedding(dim=dim)
         self._fail_on_call = fail_on_call
+        self._fail_on_count = fail_on_count
         self.calls = 0
+        self.count_calls = 0
 
     @property
     def dim(self) -> int:
@@ -80,7 +90,10 @@ class FlakyEmbedding:
         return f"flaky-{self._inner.fingerprint()}"
 
     def count_tokens(self, texts: Sequence[str]) -> list[int]:
-        """Return the token counts of the wrapped provider."""
+        """Return the token counts of the wrapped provider, raising on the failing call."""
+        self.count_calls += 1
+        if self._fail_on_count is not None and self.count_calls == self._fail_on_count:
+            raise RuntimeError("the token counter exploded")
         return self._inner.count_tokens(texts)
 
     def embed(self, texts: Sequence[str]) -> np.typing.NDArray[np.float32]:
@@ -135,6 +148,7 @@ def test_end_to_end_builds_a_readable_index(
     assert seen
     dones = [done for done, _total, _message in seen]
     assert dones == sorted(dones)
+    assert seen[-1][0] == seen[-1][1]
     reader = IndexReader.open(index_dir)
     try:
         assert reader.chunk_count == result.chunks
@@ -419,6 +433,120 @@ def test_extract_orchestration_resolves_the_links(
         assert len(reader.usages_by_tag(0x00280030)) == 1
         assert reader.part("PS3.03") is not None
         assert reader.part("PS3.06") is not None
+    finally:
+        reader.close()
+
+
+def test_finalize_removes_the_chunk_intermediates(
+    tmp_path: Path, make_config: Any, build_corpus: Any, source_hooks: Any
+) -> None:
+    """The swapped index holds only the store files of §5.2: the finalize stage deletes the
+    ``chunks/`` intermediates the embed stage no longer needs."""
+    config = make_config(tmp_path)
+    corpus = build_corpus(tmp_path / "corpus", registry_rows=20, iod_count=1)
+    hooks = source_hooks(corpus, config)
+    result = _build(config, corpus, hooks).run()
+    index_dir = config.index_dir / result.key
+    assert sorted(entry.name for entry in index_dir.iterdir()) == [
+        "READY",
+        DB_FILE_NAME,
+        VECTOR_FILE_NAME,
+    ]
+
+
+def test_cid_description_is_not_embedded_twice(
+    tmp_path: Path, make_config: Any, build_corpus: Any, source_hooks: Any
+) -> None:
+    """A CID section's prose is embedded once: the narrative chunk carries it, the code_group
+    chunk carries only the CID title (the It7 handoff decision taken in It11)."""
+    config = make_config(tmp_path)
+    corpus = build_corpus(tmp_path / "corpus", registry_rows=20, iod_count=1, cid_count=1)
+    hooks = source_hooks(corpus, config)
+    result = _build(config, corpus, hooks).run()
+    reader = IndexReader.open(config.index_dir / result.key)
+    try:
+        conn = reader.connection()
+        rows = conn.execute(
+            "SELECT kind FROM chunks WHERE part = 'PS3.03' AND embed_text LIKE '%CIDPROSE1%'"
+        ).fetchall()
+        assert [str(row[0]) for row in rows] == ["narrative"]
+        group = conn.execute(
+            "SELECT text FROM chunks WHERE part = 'PS3.03' AND section_id = 'sect_CID_1' "
+            "AND kind = 'code_group'"
+        ).fetchone()
+        assert group is not None
+        assert "CIDPROSE1" not in str(group[0])
+        assert "Invented Coding Scheme 1" in str(group[0])
+    finally:
+        reader.close()
+
+
+def test_discover_failure_is_retryable(
+    tmp_path: Path, make_config: Any, build_corpus: Any, source_hooks: Any
+) -> None:
+    """A failing discover raises at the discover stage and leaves nothing behind; the re-run
+    with a working hook builds the index."""
+    config = make_config(tmp_path)
+    corpus = build_corpus(tmp_path / "corpus", registry_rows=20, iod_count=1)
+    hooks = source_hooks(corpus, config)
+    counters = hooks[0]
+
+    def failing_discover() -> EditionInfo:
+        counters["discover"] += 1
+        raise RuntimeError("the listing is unreachable")
+
+    with pytest.raises(BuildError) as exc_info:
+        _build(config, corpus, (counters, failing_discover, hooks[2])).run()
+    assert exc_info.value.stage == "discover"
+    assert not config.current_pointer.exists()
+    result = _build(config, corpus, hooks).run()
+    assert counters["discover"] == 2
+    assert counters["download"] == 1
+    assert (config.index_dir / result.key / "READY").is_file()
+
+
+def test_chunk_failure_resume_skips_completed_units(
+    tmp_path: Path, make_config: Any, build_corpus: Any, source_hooks: Any
+) -> None:
+    """A crash in the chunk stage raises there without committing the part; the re-run chunks
+    every part once, embeds and finishes, redoing no download or extract unit."""
+    config = make_config(tmp_path)
+    corpus = build_corpus(tmp_path / "corpus", registry_rows=20, iod_count=1)
+    hooks = source_hooks(corpus, config)
+    counters = hooks[0]
+    extract = _extract_hook(corpus, counters)
+    flaky = FlakyEmbedding(dim=DIM, fail_on_call=10**6, fail_on_count=2)
+    with pytest.raises(BuildError) as exc_info:
+        _build(config, corpus, hooks, provider=flaky, extract=extract).run()
+    assert exc_info.value.stage == "chunk"
+    staging_dirs = [p for p in config.index_dir.iterdir() if p.name.endswith(".staging")]
+    assert len(staging_dirs) == 1
+    assert not (staging_dirs[0] / "chunks" / "PS3.03.json").exists()
+    working = FlakyEmbedding(dim=DIM, fail_on_call=10**6)
+    result = _build(config, corpus, hooks, provider=working, extract=extract).run()
+    assert result.chunked == 2
+    assert working.calls > 0
+    assert counters["download"] == 1
+    assert counters["extract"] == 2
+    assert (config.index_dir / result.key / "READY").is_file()
+
+
+def test_sync_parts_copies_the_manifest_hashes(
+    tmp_path: Path, make_config: Any, build_corpus: Any, source_hooks: Any
+) -> None:
+    """With a ``manifest.json`` in the edition directory the finalize stage copies its SHA-256
+    and size into the ``parts`` rows (the UPDATE path of ``_sync_parts``)."""
+    config = make_config(tmp_path)
+    corpus = build_corpus(tmp_path / "corpus", registry_rows=20, iod_count=1)
+    hooks = source_hooks(corpus, config, with_manifest=True)
+    result = _build(config, corpus, hooks).run()
+    reader = IndexReader.open(config.index_dir / result.key)
+    try:
+        part = reader.part("PS3.06")
+        assert part is not None
+        source_file = corpus.directory / "part06" / "part06.xml"
+        assert part.sha256 == sha256_of(source_file)
+        assert part.bytes == source_file.stat().st_size
     finally:
         reader.close()
 

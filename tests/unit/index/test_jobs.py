@@ -13,7 +13,7 @@ from typing import Final
 
 import pytest
 
-from dicom_docs_mcp.index.jobs import JobBusyError, JobRunner, ProgressFn, load_job_state
+from dicom_docs_mcp.index.jobs import Job, JobBusyError, JobRunner, ProgressFn, load_job_state
 
 TIMEOUT: Final = 5.0
 """Generous wait bound; the gates make the real waits instantaneous."""
@@ -157,3 +157,47 @@ def test_load_job_state_returns_none_without_a_job(tmp_path: Path) -> None:
     state_path = tmp_path / "state.json"
     state_path.write_text(json.dumps({"edition": "2026e"}), encoding="utf-8")
     assert load_job_state(state_path) is None
+
+
+def test_base_exception_still_finishes_the_job(tmp_path: Path) -> None:
+    """A ``BaseException`` in the job function still marks the job finished, so the runner never
+    stays busy; only ``Exception`` failures are recorded in ``error``."""
+
+    class Boom(BaseException):
+        """Stands in for an interpreter-level shutdown."""
+
+    runner = JobRunner(tmp_path / "state.json", persist=False)
+    gate = threading.Event()
+
+    def work(progress: ProgressFn) -> None:
+        gate.wait(TIMEOUT)
+        raise Boom()
+
+    def swallow(args: threading.ExceptHookArgs) -> None:
+        """Drop the escaped ``Boom``; the thread crash is the point of the test, not noise."""
+
+    original = threading.excepthook
+    threading.excepthook = swallow
+    try:
+        job = runner.run(work)
+        gate.set()
+        assert job.wait(TIMEOUT)
+        assert job.state.finished_at is not None
+        assert job.state.error is None
+        second = runner.run(lambda progress: None)
+        assert second.wait(TIMEOUT)
+    finally:
+        threading.excepthook = original
+
+
+def test_finish_wakes_waiters_when_the_callback_fails() -> None:
+    """A raising ``on_update`` callback still sets the finish event, so the runner never stays
+    busy with a job whose final persistence exploded."""
+
+    def boom(job: Job) -> None:
+        raise RuntimeError("the callback exploded")
+
+    job = Job(on_update=boom)
+    with pytest.raises(RuntimeError):
+        job._finish(None)
+    assert job.finished

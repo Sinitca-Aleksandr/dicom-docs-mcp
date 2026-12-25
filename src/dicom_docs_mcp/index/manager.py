@@ -96,9 +96,18 @@ class IndexHandle:
     _released: bool = field(default=False, repr=False, compare=False)
     """True once :meth:`close` released this lease; a second close is a no-op."""
 
+    _close_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    """Guards the check-then-set of :attr:`_released`, so two threads closing one lease at once
+    release it exactly once."""
+
     def close(self) -> None:
-        """Release the lease; safe to call twice and on an uncounted handle."""
-        if self._counted and not self._released:
+        """Release the lease; safe to call twice, on an uncounted handle and from several
+        threads at once."""
+        if not self._counted:
+            return
+        with self._close_lock:
+            if self._released:
+                return
             object.__setattr__(self, "_released", True)
             self._release()
 
@@ -178,7 +187,9 @@ class IndexManager:
     def provider(self) -> EmbeddingProvider:
         """Return the embedding provider, building it once from the factory on first use."""
         if self._provider is None:
-            self._provider = self._factory()
+            with self._lock:
+                if self._provider is None:
+                    self._provider = self._factory()
         return self._provider
 
     def needs_build(self) -> BuildReason | None:
@@ -239,30 +250,43 @@ class IndexManager:
         """Return an uncounted lease on the index ``CURRENT.json`` points at, or ``None`` when
         there is no readable index."""
         self._check_open()
-        key = self._pointer_key()
-        if key is None or not (self._config.index_dir / key).is_dir():
-            return None
-        try:
-            reader = self._reader_for(key)
-        except (IndexNotReadyError, IndexCorruptError, IndexVersionError) as exc:
-            logger.warning("the index %s cannot be opened (%s); no active index", key, exc)
-            return None
-        return self._handle(key, reader, counted=False)
+        with self._lock:
+            key = self._pointer_key()
+            if key is None or not (self._config.index_dir / key).is_dir():
+                return None
+            try:
+                reader = self._reader_for_locked(key)
+                return self._handle(key, reader, counted=False)
+            except (IndexNotReadyError, IndexCorruptError, IndexVersionError) as exc:
+                logger.warning("the index %s cannot be opened (%s); no active index", key, exc)
+                return None
 
     def acquire(self) -> IndexHandle:
         """Return a refcounted lease on the active index; retention keeps it until it closes.
 
+        The pointer, the reader and the refcount increment resolve in one critical section, so a
+        concurrent same-key swap cannot close the reader in between and leak the count.
+
         Raises:
             IndexNotReadyError: when there is no readable index; run a build first.
         """
-        handle = self.active()
-        if handle is None:
-            raise IndexNotReadyError(
-                "no readable index; run a build first (dicom-docs-mcp init or IndexManager.build)"
-            )
+        self._check_open()
         with self._lock:
-            self._refcounts[handle.key] = self._refcounts.get(handle.key, 0) + 1
-        return self._handle(handle.key, handle.reader, counted=True)
+            key = self._pointer_key()
+            if key is None or not (self._config.index_dir / key).is_dir():
+                raise IndexNotReadyError(
+                    "no readable index; run a build first "
+                    "(dicom-docs-mcp init or IndexManager.build)"
+                )
+            try:
+                reader = self._reader_for_locked(key)
+                handle = self._handle(key, reader, counted=True)
+            except (IndexNotReadyError, IndexCorruptError, IndexVersionError) as exc:
+                raise IndexNotReadyError(
+                    f"the index {key} cannot be leased ({exc}); run a build first"
+                ) from exc
+            self._refcounts[key] = self._refcounts.get(key, 0) + 1
+            return handle
 
     def close(self) -> None:
         """Close every reader the manager holds; safe to call twice."""
@@ -327,13 +351,19 @@ class IndexManager:
 
     def _reader_for(self, key: str) -> IndexReader:
         """Return the cached reader of ``key``, opening it when absent or closed."""
+        with self._lock:
+            return self._reader_for_locked(key)
+
+    def _reader_for_locked(self, key: str) -> IndexReader:
+        """Return the cached reader of ``key``, opening it when absent or closed; the caller
+        must hold ``self._lock`` because the cache is shared with :meth:`_before_swap`."""
         reader = self._readers.get(key)
         if reader is not None:
             try:
                 reader.meta()
                 return reader
             except IndexNotReadyError:
-                del self._readers[key]
+                self._readers.pop(key, None)
         reader = IndexReader.open(self._config.index_dir / key)
         self._readers[key] = reader
         return reader
@@ -371,8 +401,17 @@ class IndexManager:
         keep = self._config.settings.storage.keep_versions
         index_root = self._config.index_dir
         if index_root.is_dir():
+            pointer_key = self._pointer_key()
             for entry in index_root.iterdir():
                 if entry.is_dir() and _STALE_MARKER in entry.name:
+                    base = entry.name.split(_STALE_MARKER, 1)[0]
+                    if base == pointer_key and not (index_root / base).is_dir():
+                        logger.info(
+                            "retention keeps %s: a failed swap left it as the only copy of %s",
+                            entry.name,
+                            base,
+                        )
+                        continue
                     self._remove_index_dir(entry.name)
             candidates = [
                 entry
@@ -405,7 +444,7 @@ class IndexManager:
             if self._refcounts.get(key, 0) > 0:
                 logger.info("retention keeps %s: a reader still holds it", key)
                 return
-        reader = self._readers.pop(key, None)
+            reader = self._readers.pop(key, None)
         if reader is not None:
             reader.close()
         target = self._config.index_dir / key

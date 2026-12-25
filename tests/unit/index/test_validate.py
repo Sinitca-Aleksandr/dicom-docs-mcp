@@ -194,3 +194,23 @@ def test_missing_vectors_file_is_a_problem(tmp_path: Path) -> None:
     finally:
         conn.close()
     assert any(VECTOR_FILE_NAME in problem for problem in problems)
+
+
+def test_fts_count_mismatch_is_a_problem(tmp_path: Path) -> None:
+    """A ``chunks_fts`` that does not cover the chunks fails the §5.3 count check.
+
+    With the external-content schema SQLite passes ``COUNT(*)`` through to the content table
+    (verified on 3.49.1), so only a corrupted ``chunks_fts`` — simulated here as a plain table
+    holding fewer rows — reaches the branch the check exists for.
+    """
+    directory = _build_index(tmp_path)
+    conn = _open_conn(directory)
+    try:
+        conn.execute("DROP TABLE chunks_fts")
+        conn.execute("CREATE TABLE chunks_fts(rowid INTEGER PRIMARY KEY, embed_text TEXT)")
+        conn.execute("INSERT INTO chunks_fts(rowid, embed_text) VALUES(1, 'only one')")
+        conn.commit()
+        problems = validate_index(conn)
+    finally:
+        conn.close()
+    assert any("chunks_fts" in problem for problem in problems)

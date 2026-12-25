@@ -235,6 +235,72 @@ def test_force_rebuild_with_a_live_lease_is_refused_and_resumable(
     manager.close()
 
 
+def test_retention_deletes_old_source_editions(
+    tmp_path: Path, make_config: Any, build_corpus: Any, source_hooks: Any
+) -> None:
+    """With ``keep_versions = 1`` a build deletes the older source edition directory and keeps
+    the edition it downloaded (plan §5.3 retention)."""
+    config = make_config(tmp_path, {"storage.keep_versions": 1})
+    old_edition = config.xml_dir / "2025a"
+    old_edition.mkdir(parents=True)
+    (old_edition / "part01.xml").write_text("<book/>", encoding="utf-8")
+    corpus = build_corpus(tmp_path / "corpus", registry_rows=20, iod_count=1)
+    hooks = source_hooks(corpus, config)
+    manager = _manager(config, hooks)
+    result = manager.build()
+    assert result.edition == "2026z"
+    assert not old_edition.exists()
+    assert (config.xml_dir / "2026z").is_dir()
+    manager.close()
+
+
+def test_acquire_does_not_leak_a_refcount_when_the_handle_fails(
+    tmp_path: Path,
+    make_config: Any,
+    build_corpus: Any,
+    source_hooks: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the handle construction fails after the reader resolved, ``acquire`` raises without
+    counting the lease; the old order incremented first and leaked the count permanently."""
+    config = make_config(tmp_path)
+    corpus = build_corpus(tmp_path / "corpus", registry_rows=20, iod_count=1)
+    hooks = source_hooks(corpus, config)
+    manager = _manager(config, hooks)
+    result = manager.build()
+
+    def broken_handle(self: IndexManager, *args: Any, **kwargs: Any) -> Any:
+        raise IndexNotReadyError("the vector matrix died")
+
+    monkeypatch.setattr(IndexManager, "_handle", broken_handle)
+    with pytest.raises(IndexNotReadyError):
+        manager.acquire()
+    assert manager._refcounts.get(result.key, 0) == 0
+    assert manager.active() is None
+    manager.close()
+
+
+def test_acquire_reopens_a_reader_a_swap_closed(
+    tmp_path: Path, make_config: Any, build_corpus: Any, source_hooks: Any
+) -> None:
+    """A cached reader a same-key swap closed is reopened by the next ``acquire``; the lease
+    stays usable and its refcount releases again."""
+    config = make_config(tmp_path)
+    corpus = build_corpus(tmp_path / "corpus", registry_rows=20, iod_count=1)
+    hooks = source_hooks(corpus, config)
+    manager = _manager(config, hooks)
+    result = manager.build()
+    first = manager.acquire()
+    first.close()
+    manager._before_swap(result.key)
+    second = manager.acquire()
+    assert second.key == result.key
+    assert second.reader.chunk_count == result.chunks
+    second.close()
+    assert manager._refcounts.get(result.key, 0) == 0
+    manager.close()
+
+
 def test_concurrent_readers_during_a_swap_never_see_partial_state(
     tmp_path: Path, make_config: Any, build_corpus: Any, source_hooks: Any
 ) -> None:

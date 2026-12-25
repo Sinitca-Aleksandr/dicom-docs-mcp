@@ -8,7 +8,10 @@ a re-run continues after the last committed unit: completed files, parts and bat
 and the embedding stage additionally skips chunks whose ``content_hash`` is already in the
 ``chunks`` table. Chunk records are persisted to ``<staging>/chunks/<part>.json`` between the
 chunk and the embed stage, because the store commits ``chunks`` rows and vector rows together
-(plan §5.5): a crash between the two would misalign every later ``chunk_id``.
+(plan §5.5): a crash between the two would misalign every later ``chunk_id``. The finalize stage
+deletes those intermediates, so the swapped index holds only ``index.db``, ``vectors.f32`` and
+``READY`` (§5.2); a re-run after that point is safe because the embed stage only embeds chunks
+the store does not hold yet, and finalize starts once every batch is committed.
 
 The stages that touch the network or the corpus are injectable (:data:`DiscoverFn`,
 :data:`DownloadFn`, :data:`ExtractFn`, :data:`ValidateFn`, :data:`ScopeFn`) so the tests run
@@ -534,7 +537,7 @@ class BuildPipeline:
             )
             aux = sqlite3.connect(staging / DB_FILE_NAME)
             self._seed_spec_meta(aux, spec)
-            downloaded, reused = self._download_stage(info, spec, staging, aux, force, emitter)
+            downloaded, reused = self._download_stage(info, spec, aux, force, emitter)
             extracted = self._extract_stage(writer, aux, info, spec, emitter)
             chunked = self._chunk_stage(aux, spec, staging, emitter)
             embedded = self._embed_stage(writer, aux, spec, staging, emitter)
@@ -560,6 +563,7 @@ class BuildPipeline:
 
     def _discover_stage(self, emitter: _Progress) -> EditionInfo:
         """Return the :class:`EditionInfo` of the source, over HTTP unless a hook replaces it."""
+        emitter.add_units(1)
         emitter.advance("discover: source edition")
         if self._discover is not None:
             return self._guarded("discover", "", self._discover)
@@ -579,7 +583,6 @@ class BuildPipeline:
         self,
         info: EditionInfo,
         spec: IndexSpec,
-        staging: Path,
         aux: sqlite3.Connection,
         force: bool,
         emitter: _Progress,
@@ -594,7 +597,7 @@ class BuildPipeline:
             return 0, len(files)
         base = emitter._done
         sub = emitter.sub(base)
-        report = self._guarded_download(info, staging, force, sub)
+        report = self._guarded_download(info, force, sub)
         emitter.sync(base + len(files))
         if report.failures:
             names = ", ".join(failure.name for failure in report.failures)
@@ -610,7 +613,6 @@ class BuildPipeline:
     def _guarded_download(
         self,
         info: EditionInfo,
-        staging: Path,
         force: bool,
         sub: ProgressFn,
     ) -> DownloadReport:
@@ -763,6 +765,7 @@ class BuildPipeline:
                 batches += 1
                 emitter.advance(f"embed: {part} ({embedded} chunks)")
         if batches == 0:
+            emitter.add_units(1)
             emitter.advance("embed: complete (cached)")
         return embedded
 
@@ -778,7 +781,13 @@ class BuildPipeline:
     ) -> int:
         """Scopes, tags, FTS, integrity, ``READY``, validation and the atomic swap; return the
         chunk count of the finished index."""
-        emitter.add_units(1)
+        chunks_dir = staging / _CHUNKS_DIR_NAME
+        if chunks_dir.is_dir():
+            try:
+                shutil.rmtree(chunks_dir)
+            except OSError as exc:
+                logger.warning("could not remove the chunk intermediates %s: %s", chunks_dir, exc)
+        emitter.add_units(4)
         emitter.advance("finalize: scopes")
         compute = self._compute_scopes
         if compute is not None:
@@ -955,7 +964,7 @@ class BuildPipeline:
                 ),
             )
         for row in aux.execute(
-            "SELECT cid, uid, title, keyword, part, section_id, description_md "
+            "SELECT cid, uid, title, keyword, part, section_id "
             "FROM context_groups WHERE part = ? ORDER BY rowid",
             (part,),
         ):
@@ -968,7 +977,9 @@ class BuildPipeline:
                     uid=str(row[1]),
                     keyword=str(row[3]),
                     section_id=str(row[5]),
-                    description_md=str(row[6]),
+                    # description_md duplicates the section prose, which build_chunks chunks
+                    # from sections.text_md; embedding it here too would embed it twice (It7).
+                    description_md="",
                 ),
             )
         if spec.embed_codes:
@@ -1249,7 +1260,7 @@ class BuildPipeline:
         except OSError:
             if stale is not None:
                 try:
-                    stale.rename(target)
+                    self._rename_with_retry(stale, target)
                     logger.warning("restored the old index %s after the swap failed", target)
                 except OSError as exc:
                     logger.error("could not restore the old index %s: %s", stale, exc)
