@@ -643,9 +643,13 @@ def _resolve_section(reader: IndexReader, part: str, section: str) -> SectionRec
 
 
 def _collect_subsections(
-    reader: IndexReader, part: str, section_id: str, blocks: list[str]
+    reader: IndexReader, part: str, section_id: str, blocks: list[str], visited: set[str]
 ) -> None:
-    """Append the prose of every descendant section of ``section_id`` in document order."""
+    """Append the prose of every descendant section of ``section_id`` in document order.
+
+    ``visited`` holds the section ids already collected, so a corrupt ``parent_id`` cycle
+    terminates the walk instead of recursing forever (the guard of ``scopes.scope_of``).
+    """
     rows = (
         reader.connection()
         .execute(
@@ -656,9 +660,13 @@ def _collect_subsections(
         .fetchall()
     )
     for child_id, label, title, text_md in rows:
+        child = str(child_id)
+        if child in visited:
+            continue
+        visited.add(child)
         if text_md:
             blocks.append(f"### {label} {title}\n\n{text_md}")
-        _collect_subsections(reader, part, str(child_id), blocks)
+        _collect_subsections(reader, part, child, blocks, visited)
 
 
 def _section_text(
@@ -667,7 +675,7 @@ def _section_text(
     """Return the text of a section, its descendants included when ``include_subsections``."""
     blocks = [record.text_md] if record.text_md else []
     if include_subsections:
-        _collect_subsections(reader, part, record.section_id, blocks)
+        _collect_subsections(reader, part, record.section_id, blocks, {record.section_id})
     return "\n\n".join(blocks)
 
 

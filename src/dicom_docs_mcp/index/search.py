@@ -177,6 +177,8 @@ def resolve_filters(
             )
         conditions.append(f"part = '{canonical_part}'")
     if modality:
+        if not modality.strip():
+            raise FilterError("the modality filter must not be empty")
         code = validate_modality(modality)
         conditions.append(
             f"chunk_id IN (SELECT chunk_id FROM chunk_modalities WHERE modality = '{code}')"

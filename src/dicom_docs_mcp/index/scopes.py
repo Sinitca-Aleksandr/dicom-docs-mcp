@@ -6,8 +6,11 @@ the package; :func:`compute_scopes` runs in the finalize stage of the build pipe
 ``chunk_iods`` and ``chunk_modalities`` from the rules of §5.9. An IOD whose name is missing
 from the mapping file becomes generic (``mapped = 0``, ``is_generic = 1``), raises a build
 warning and is reported, so the search never silently loses it before It16 completes the
-mapping. The mapping file holds IOD names and Modality code values only — never standard text
-(the data rule of ``AGENTS.md``).
+mapping. An IOD mapped to an empty code list (``[]``) is modality-agnostic: it stays mapped
+(``mapped = 1``, never reported as unmapped) but becomes generic (``is_generic = 1``), so its
+chunks survive modality filters and drop only under ``include_generic = false``. The mapping
+file holds IOD names and Modality code values only — never standard text (the data rule of
+``AGENTS.md``).
 """
 
 from __future__ import annotations
@@ -52,7 +55,7 @@ class ScopeReport:
     """Number of chunks whose scope was computed."""
 
     generic_chunks: int
-    """Chunks whose scope is empty or holds a generic (unmapped) IOD."""
+    """Chunks whose scope is empty or holds a generic (unmapped or modality-agnostic) IOD."""
 
     mapped_iods: int
     """IODs whose name is present in the mapping file."""
@@ -220,9 +223,12 @@ def _compute_and_write(
             generic_iods.add(iod_id)
             iod_status_rows.append((0, 1, iod_id))
             warnings.append((part, section_id, name))
-            continue
-        iod_status_rows.append((1, 0, iod_id))
-        iod_modality_rows.extend((iod_id, code) for code in codes)
+        elif not codes:
+            generic_iods.add(iod_id)
+            iod_status_rows.append((1, 1, iod_id))
+        else:
+            iod_status_rows.append((1, 0, iod_id))
+            iod_modality_rows.extend((iod_id, code) for code in codes)
 
     scope_cache: dict[tuple[str, str], frozenset[int]] = {}
 
@@ -270,7 +276,7 @@ def _compute_and_write(
     status_cache: dict[frozenset[int], tuple[int, tuple[str, ...]]] = {}
 
     def status_of(scope: frozenset[int]) -> tuple[int, tuple[str, ...]]:
-        """Return ``(is_generic, modalities)`` of a scope: generic when empty or unmapped-bound."""
+        """Return ``(is_generic, modalities)`` of a scope: generic when empty or generic-bound."""
         cached = status_cache.get(scope)
         if cached is not None:
             return cached

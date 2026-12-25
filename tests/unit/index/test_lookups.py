@@ -2,10 +2,11 @@
 
 The corpus holds two mapped IODs (``CT Image``, ``MR Image``, real entries of the packaged
 ``resources/iod_modalities.yaml``), one module, one macro with an include edge, the data element
-``(0010,0010)`` with three attribute usages, a registry placeholder, one CID context group, one
-table, one anchor, three UIDs and one SOP class, over eleven sections. The fixture is
-module-scoped because every test only reads the index and building the corpus is the slow part.
-Every name and value is invented test data; no DICOM Standard text is copied anywhere.
+``(0010,0010)`` with three attribute usages plus a retired element ``(0010,0011)``, a registry
+placeholder, one CID context group, one table, one anchor, three UIDs and one SOP class, over
+eleven sections. The fixture is module-scoped because every test only reads the index and
+building the corpus is the slow part. Every name and value is invented test data; no DICOM
+Standard text is copied anywhere.
 """
 
 from __future__ import annotations
@@ -144,6 +145,23 @@ def _build_corpus(directory: Path) -> IndexReader:
             part=PART,
             section_id="sect_plain",
             anchor_id="a",
+        )
+    )
+    writer.insert_data_element(
+        DataElementRecord(
+            tag_int=0x00100011,
+            group_n=0x0010,
+            element_n=0x0011,
+            tag_str="(0010,0011)",
+            name="Invented Retired Element",
+            keyword="RetiredElement",
+            vr="CS",
+            vm="0",
+            registry="data",
+            retired=True,
+            part=PART,
+            section_id="sect_plain",
+            anchor_id="ar",
         )
     )
     writer.insert_placeholder(
@@ -382,6 +400,15 @@ def test_lookup_tag_int_and_keyword(reader: IndexReader) -> None:
     assert keyword.parsed.tag_int == TAG and keyword.parsed.match_kind == "registry"
 
 
+def test_lookup_tag_retired(reader: IndexReader) -> None:
+    """A retired registry row resolves with ``match_kind="retired"`` and keeps the flag."""
+    result = lookup_tags(reader, "(0010,0011)").results[0]
+    assert result.parsed.tag_str == "(0010,0011)"
+    assert result.parsed.keyword == "RetiredElement" and result.parsed.match_kind == "retired"
+    assert result.registry is not None and result.registry.retired is True
+    assert result.hint is None and result.usage_total == 0
+
+
 def test_lookup_tag_unknown_variants(reader: IndexReader) -> None:
     """Unknown tags, keywords and placeholder keywords return actionable hints, never errors."""
     unknown = lookup_tags(reader, "(9999,9999)").results[0]
@@ -532,6 +559,57 @@ def test_read_section_subsections(reader: IndexReader) -> None:
     assert [child.section_id for child in parent.children] == ["sect_img"]
     no_tables = read_section(reader, "PS3.03", "sect_plain", include_tables=False)
     assert no_tables.tables == []
+
+
+@pytest.fixture
+def cycle_reader(tmp_path: Path) -> Iterator[IndexReader]:
+    """Yield a tiny index whose two sections form a corrupt ``parent_id`` cycle."""
+    directory = tmp_path / "index"
+    provider = FakeEmbedding(dim=DIM, seed=1)
+    writer = IndexWriter.open(
+        directory,
+        dim=DIM,
+        provider="fake",
+        model="fake-8",
+        fingerprint=FINGERPRINT,
+        edition=EDITION,
+    )
+    writer.insert_part(
+        PartRecord(part=PART, edition=EDITION, title="Content Mapping Resource", xml_id="book3")
+    )
+    _section(writer, "sect_cyc_a", parent="sect_cyc_b", text_md="prose a")
+    _section(writer, "sect_cyc_b", parent="sect_cyc_a", text_md="prose b")
+    chunk = ChunkRecord(
+        part=PART,
+        section_id="sect_cyc_a",
+        anchor_id="anchor_0",
+        kind=ChunkKind.NARRATIVE,
+        ord=0,
+        context_hdr="PS3.3",
+        text="cycle prose a",
+        embed_text="cycle prose a",
+        token_count=3,
+        content_hash="h0",
+        is_generic=False,
+        tags=(),
+    )
+    writer.insert_chunks([chunk], provider.embed([chunk.text]))
+    writer.build_fts()
+    writer.write_ready(FINGERPRINT)
+    writer.close()
+    instance = IndexReader.open(directory)
+    try:
+        yield instance
+    finally:
+        instance.close()
+
+
+def test_read_section_parent_cycle_terminates(cycle_reader: IndexReader) -> None:
+    """A corrupt ``parent_id`` cycle does not make ``include_subsections`` recurse forever;
+    the visited set stops the walk at the repeated section."""
+    section = read_section(cycle_reader, "PS3.03", "sect_cyc_a", include_subsections=True)
+    assert section.text_md.startswith("prose a")
+    assert "### sect_cyc_b" in section.text_md and "prose b" in section.text_md
 
 
 def test_read_section_paging(reader: IndexReader) -> None:

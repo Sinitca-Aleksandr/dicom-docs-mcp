@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Final
 
+import numpy as np
 import pytest
 
 from dicom_docs_mcp.docbook.records import (
@@ -27,15 +28,18 @@ from dicom_docs_mcp.docbook.records import (
     SopClassRecord,
 )
 from dicom_docs_mcp.index.chunker import ChunkKind, ChunkRecord
+from dicom_docs_mcp.index.reader import IndexReader
 from dicom_docs_mcp.index.schema import DB_FILE_NAME
 from dicom_docs_mcp.index.scopes import ScopeReport, compute_scopes
+from dicom_docs_mcp.index.search import CandidateSet, resolve_filters
 from dicom_docs_mcp.index.writer import IndexWriter
 
 PART: Final = "PS3.03"
 """The single part of the synthetic scope corpus."""
 
 DIM: Final = 8
-"""Vector dimension of the writer; the scope tests store no vectors."""
+"""Vector dimension of the writer; every chunk stores a zero vector row so the corpus can be
+opened as a finished index."""
 
 
 def _rows(db_path: Path, sql: str, params: tuple[object, ...] = ()) -> list[tuple[Any, ...]]:
@@ -98,7 +102,7 @@ def _section(writer: IndexWriter, section_id: str, *, parent: str = "", role: st
 
 
 def _chunk(writer: IndexWriter, chunk_id: int, section_id: str, kind: ChunkKind) -> None:
-    """Insert one invented chunk; the writer assigns ``chunk_id`` in insertion order."""
+    """Insert one invented chunk with a zero vector row; the writer assigns ``chunk_id``."""
     text = f"invented prose of {section_id}, kind {kind.value}"
     writer.insert_chunks(
         [
@@ -116,8 +120,23 @@ def _chunk(writer: IndexWriter, chunk_id: int, section_id: str, kind: ChunkKind)
                 is_generic=False,
                 tags=(),
             )
-        ]
+        ],
+        np.zeros((1, DIM), dtype=np.float32),
     )
+
+
+def _is_candidate(reader: IndexReader, candidates: CandidateSet, chunk_id: int) -> bool:
+    """Return whether ``chunk_id`` belongs to the candidate set of ``candidates``."""
+    row = (
+        reader.connection()
+        .execute(
+            f"SELECT COUNT(*) FROM chunks WHERE chunk_id IN ({candidates.candidate_sql}) "
+            "AND chunk_id = ?",
+            (chunk_id,),
+        )
+        .fetchone()
+    )
+    return bool(row and row[0])
 
 
 @pytest.fixture
@@ -206,13 +225,23 @@ def test_iod_narrative_scope(scoped: tuple[IndexWriter, ScopeReport, Path]) -> N
 
 
 def test_empty_mapping_iod(scoped: tuple[IndexWriter, ScopeReport, Path]) -> None:
-    """A modality-agnostic (``[]``) IOD is mapped but carries no modality rows."""
-    _writer, _report, db = scoped
+    """A modality-agnostic (``[]``) IOD is mapped but generic; its chunk survives a modality
+    filter as generic and drops under ``include_generic=False`` (§5.9)."""
+    writer, _report, db = scoped
     palette = _iod_id(db, "Color Palette")
-    assert _chunk_scope(db, 1) == (0, [palette], [])
+    assert _chunk_scope(db, 1) == (1, [palette], [])
     row = _rows(db, "SELECT mapped, is_generic FROM iods WHERE iod_id = ?", (palette,))[0]
-    assert (int(row[0]), int(row[1])) == (1, 0)
+    assert (int(row[0]), int(row[1])) == (1, 1)
     assert _rows(db, "SELECT * FROM iod_modalities WHERE iod_id = ?", (palette,)) == []
+    writer.write_ready("f" * 64)
+    reader = IndexReader.open(db.parent)
+    try:
+        kept = resolve_filters(reader, modality="CT")
+        strict = resolve_filters(reader, modality="CT", include_generic=False)
+        assert _is_candidate(reader, kept, 1)
+        assert not _is_candidate(reader, strict, 1)
+    finally:
+        reader.close()
 
 
 def test_unmapped_iod_is_generic_with_warning(
@@ -272,10 +301,10 @@ def test_unscoped_kinds_are_generic(
 
 
 def test_report_counts(scoped: tuple[IndexWriter, ScopeReport, Path]) -> None:
-    """The report counts every chunk, the six generic ones and the two mapped IODs."""
+    """The report counts every chunk, the seven generic ones and the two mapped IODs."""
     _writer, report, _db = scoped
     assert report.chunks == 13
-    assert report.generic_chunks == 6
+    assert report.generic_chunks == 7
     assert report.mapped_iods == 2
     assert report.unmapped_iods == ("Invented IOD 99",)
 

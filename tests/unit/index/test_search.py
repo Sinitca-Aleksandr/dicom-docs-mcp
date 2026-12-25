@@ -378,6 +378,12 @@ def test_resolve_filters_modality_no_closest(corpus_a: _CorpusA) -> None:
     assert "no known modality code is close" in str(excinfo.value)
 
 
+def test_resolve_filters_modality_empty(corpus_a: _CorpusA) -> None:
+    """A blank modality filter raises ``FilterError`` like the blank iod path."""
+    with pytest.raises(FilterError, match="must not be empty"):
+        resolve_filters(corpus_a.reader, modality="   ")
+
+
 def test_resolve_filters_iod(corpus_a: _CorpusA) -> None:
     """The IOD filter resolves case-insensitively and keeps the generic chunks by default."""
     candidates = resolve_filters(corpus_a.reader, iod="ct image")
