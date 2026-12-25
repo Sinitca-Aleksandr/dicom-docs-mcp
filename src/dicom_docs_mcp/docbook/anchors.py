@@ -197,7 +197,8 @@ class AnchorLinkResolver:
 
     ``resolve_xref`` takes its target from ``current_part`` (stored in canonical form), else
     from the only part that has the id; ``resolve_olink`` from the part its ``targetdoc`` names,
-    in any notation. Both format it with :func:`~dicom_docs_mcp.docbook.links.format_xref` and
+    in any notation, or to the ``targetdoc`` text itself when its ``targetptr`` is empty. Both
+    format it with :func:`~dicom_docs_mcp.docbook.links.format_xref` and
     :func:`~dicom_docs_mcp.docbook.links.format_olink`. ``resolve_link`` gives the deep link of the
     anchor below ``html_base_url`` (``<html_base_url>/partNN.html#<xml:id>``, the release notes
     ``releasenotes.html``) and ``None`` without a base URL or for an unknown part or id. An unknown
@@ -224,6 +225,8 @@ class AnchorLinkResolver:
     def resolve_olink(self, targetdoc: str, targetptr: str, xrefstyle: str | None) -> str | None:
         if not is_part_id(targetdoc):
             return None
+        if not targetptr.strip():
+            return targetdoc
         anchor = self.registry.get(parse_part(targetdoc), targetptr)
         if anchor is None:
             return None

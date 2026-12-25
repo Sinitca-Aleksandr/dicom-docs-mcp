@@ -16,9 +16,12 @@ every ``xml:id`` of a part (pass 1); :class:`AnchorLinkResolver` answers referen
 registry; :func:`extract_part` turns a part into the records of the module
 :mod:`dicom_docs_mcp.docbook.records` in one streaming pass (pass 2): :class:`PartRecord`,
 :class:`AnchorRecord`, :class:`SectionRecord`, :class:`TableRecord`,
-:class:`DataElementRecord` and :class:`WarningRecord`. The rules behind the records are the
-pure functions of :mod:`dicom_docs_mcp.docbook.roles`; the extractor is the only place where
-errors become warnings.
+:class:`DataElementRecord`, :class:`PlaceholderElementRecord`, :class:`UsageRecord`,
+:class:`IncludeRecord`, :class:`IodRecord`, :class:`IodModuleRecord`, :class:`SopClassRecord`,
+:class:`UidRecord`, :class:`ContextGroupRecord`, :class:`CodeRecord` and
+:class:`WarningRecord`. The rules behind the records are the pure functions of
+:mod:`dicom_docs_mcp.docbook.roles`; the extractor is the only place where errors become
+warnings.
 
 :data:`BLOCK_ELEMENTS` is the block-level text set of :mod:`.xmlutil`;
 :data:`RENDER_INLINE_ELEMENTS` and :data:`RENDER_BLOCK_ELEMENTS` are the dispatch tables of
@@ -59,11 +62,20 @@ from dicom_docs_mcp.docbook.reader import (
 from dicom_docs_mcp.docbook.records import (
     TABLE_POINTER,
     AnchorRecord,
+    CodeRecord,
+    ContextGroupRecord,
     DataElementRecord,
+    IncludeRecord,
+    IodModuleRecord,
+    IodRecord,
     PartRecord,
+    PlaceholderElementRecord,
     Record,
     SectionRecord,
+    SopClassRecord,
     TableRecord,
+    UidRecord,
+    UsageRecord,
     WarningRecord,
 )
 from dicom_docs_mcp.docbook.render import (
@@ -83,15 +95,21 @@ from dicom_docs_mcp.docbook.roles import (
     PartHeader,
     TableRole,
     breadcrumb_of,
+    cid_of,
     classify_table,
     embed_prose_of,
     first_header_row,
     is_front_matter,
+    is_placeholder_tag,
     is_retired_row,
     parse_part_header,
     parse_subtitle,
     registry_name,
+    section_role_of,
+    table_owner,
     table_pointer,
+    tag_column,
+    uid_column,
 )
 from dicom_docs_mcp.docbook.tables import (
     CALS_ELEMENTS,
@@ -154,23 +172,33 @@ __all__ = [
     "AnchorRegistry",
     "Block",
     "Cell",
+    "CodeRecord",
+    "ContextGroupRecord",
     "DataElementRecord",
+    "IodModuleRecord",
+    "IodRecord",
+    "IncludeRecord",
     "LinkResolver",
     "NodeInfo",
     "PartHeader",
     "PartRecord",
+    "PlaceholderElementRecord",
     "Record",
     "RenderOptions",
     "SectionContent",
     "SectionRecord",
+    "SopClassRecord",
     "StaticLinkResolver",
     "Table",
     "TableRecord",
     "TableRole",
+    "UidRecord",
+    "UsageRecord",
     "WarningRecord",
     "anchor_kind",
     "breadcrumb_of",
     "canonical_part",
+    "cid_of",
     "classify_table",
     "collect_anchors",
     "element_text",
@@ -183,6 +211,7 @@ __all__ = [
     "is_docbook",
     "is_front_matter",
     "is_mathml",
+    "is_placeholder_tag",
     "is_retired_row",
     "is_table_element",
     "iter_sections",
@@ -206,5 +235,9 @@ __all__ = [
     "render_inline",
     "render_table_markdown",
     "row_texts",
+    "section_role_of",
+    "table_owner",
     "table_pointer",
+    "tag_column",
+    "uid_column",
 ]

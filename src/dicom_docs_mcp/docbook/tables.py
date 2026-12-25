@@ -70,7 +70,8 @@ class Cell:
     """Plain text of all descendants with single spaces (``<link>``-wrapped values included)."""
 
     blocks: tuple[Block, ...]
-    """Detached copies of the child elements that carry content; empty for ``<para/>``."""
+    """Detached copies of the child elements that carry content — text, an element child or a
+    link attribute; empty for ``<para/>`` and for a bare child without any of them."""
 
     col_span: int
     """Value of ``colspan`` (1 when absent or invalid)."""
@@ -162,14 +163,38 @@ class _Copier:
         return Block(local_name(child.tag), copy)
 
 
+def _carries_link(child: etree._Element) -> bool:
+    """Return True when ``child`` is a link element that carries a link attribute.
+
+    ``xref`` with ``linkend``, ``olink`` with ``targetdoc`` or ``targetptr``, ``link`` with
+    ``linkend`` or ``href`` and ``ulink`` with ``href`` are references even without text, so
+    :func:`_make_cell` keeps them as blocks for the extractor and the renderer.
+    """
+    name = local_name(child.tag)
+    if name == "xref":
+        return bool(child.get("linkend"))
+    if name == "olink":
+        return bool(child.get("targetdoc") or child.get("targetptr"))
+    if name == "link":
+        return bool(child.get("linkend") or child.get("href"))
+    if name == "ulink":
+        return bool(child.get("href"))
+    return False
+
+
 def _make_cell(element: etree._Element, copier: _Copier) -> Cell:
-    """Build the :class:`Cell` of a ``th`` or ``td`` element with detached copies of its content."""
+    """Build the :class:`Cell` of a ``th`` or ``td`` element with detached copies of its content.
+
+    A child becomes a block when it has text, an element child or a link attribute
+    (:func:`_carries_link`), so a bare ``<olink/>`` or ``<xref/>`` Reference cell stays readable.
+    """
     blocks = []
     for child in element:
         if not isinstance(child.tag, str):
             continue
         text = element_text(child)
-        if text or any(isinstance(grandchild.tag, str) for grandchild in child):
+        has_content = bool(text) or any(isinstance(grandchild.tag, str) for grandchild in child)
+        if has_content or _carries_link(child):
             blocks.append(copier.copy(child))
     return Cell(
         text=element_text(element),
