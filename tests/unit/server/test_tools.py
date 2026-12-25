@@ -51,11 +51,20 @@ async def _call(client: Client, name: str, arguments: dict[str, Any]) -> CallToo
 # --- tools/list -----------------------------------------------------------------------------------
 
 
-async def test_tools_list_has_six_read_tools(client: Client) -> None:
-    """``tools/list`` returns the six read tools with annotations, titles and descriptions."""
+async def test_tools_list_has_seven_tools(client: Client) -> None:
+    """``tools/list`` returns the six read tools and the update tool with annotations and titles."""
     tools = await client.list_tools()
     by_name = {tool.name: tool for tool in tools}
     assert set(by_name) == {
+        "lookup_tag",
+        "lookup_uid",
+        "search_docs",
+        "read_section",
+        "list_catalog",
+        "get_status",
+        "update_documentation",
+    }
+    read_names = {
         "lookup_tag",
         "lookup_uid",
         "search_docs",
@@ -66,12 +75,16 @@ async def test_tools_list_has_six_read_tools(client: Client) -> None:
     for tool in tools:
         annotations = tool.annotations
         assert annotations is not None, tool.name
-        assert annotations.read_only_hint is True, tool.name
         assert annotations.destructive_hint is False, tool.name
         assert annotations.idempotent_hint is True, tool.name
-        assert annotations.open_world_hint is False, tool.name
         assert tool.title, tool.name
         assert tool.description, tool.name
+        if tool.name in read_names:
+            assert annotations.read_only_hint is True, tool.name
+            assert annotations.open_world_hint is False, tool.name
+        else:
+            assert annotations.read_only_hint is False, tool.name
+            assert annotations.open_world_hint is True, tool.name
         for prop in tool.input_schema.get("properties", {}).values():
             assert prop.get("description"), f"{tool.name} has an undescribed parameter"
 

@@ -4,8 +4,8 @@
 assert that ``serve`` forwards the transport, host, port and path to ``mcp.run`` and that the
 listener options fall back on the ``[server]`` settings. One test binds the recorded kwargs
 against the signatures of the locked FastMCP run methods, so a kwarg the library does not accept
-fails the test instead of the server. The logging setup is stubbed out so no rotating log file is
-opened under ``tmp_path``.
+fails the test instead of the server. The logging setup and the lifecycle start are stubbed out so
+no rotating log file is opened under ``tmp_path`` and no network download is triggered.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from fastmcp import FastMCP
 from typer.testing import CliRunner, Result
 
 from dicom_docs_mcp import cli
+from dicom_docs_mcp.server.lifecycle import ServerLifecycle
 
 CONFIG_TOML: Final = """\
 [source]
@@ -41,7 +42,7 @@ def runner() -> CliRunner:
 
 @pytest.fixture
 def recorded_run(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Patch ``FastMCP.run`` to record its keyword arguments and stub the logging setup."""
+    """Patch ``FastMCP.run`` to record kwargs; stub logging and lifecycle start."""
     recorded: list[dict[str, Any]] = []
 
     def fake_run(self: FastMCP, *args: Any, **kwargs: Any) -> None:
@@ -49,6 +50,7 @@ def recorded_run(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     monkeypatch.setattr(FastMCP, "run", fake_run)
     monkeypatch.setattr(cli, "setup_server_logging", lambda log_dir: None)
+    monkeypatch.setattr(ServerLifecycle, "start", lambda self: None)
     return recorded
 
 
