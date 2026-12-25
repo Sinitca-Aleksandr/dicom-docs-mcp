@@ -421,8 +421,8 @@ def test_unknown_command_is_a_usage_error(runner: CliRunner) -> None:
     assert "No such command" in result.stderr
 
 
-def test_help_lists_every_command_but_serve(runner: CliRunner) -> None:
-    """The help lists the eight It13 commands and no ``serve`` (It14)."""
+def test_help_lists_every_command(runner: CliRunner) -> None:
+    """The help lists the eight It13 commands plus ``serve`` (added in It14)."""
     result = runner.invoke(cli.app, ["--help"])
     assert result.exit_code == 0
     for name in (
@@ -434,10 +434,9 @@ def test_help_lists_every_command_but_serve(runner: CliRunner) -> None:
         "lookup-tag",
         "lookup-uid",
         "read-section",
+        "serve",
     ):
         assert name in result.stdout
-    # ``serve`` is It14: invoking it must be a usage error (the help text says "server").
-    assert runner.invoke(cli.app, ["serve"]).exit_code == 2
 
 
 def test_missing_config_file_is_an_error(runner: CliRunner, tmp_path: Path) -> None:

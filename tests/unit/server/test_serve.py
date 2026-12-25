@@ -1,0 +1,134 @@
+"""Tests of the It14 ``serve`` command (plan §5.12).
+
+``FastMCP.run`` is monkeypatched so the command is exercised without binding a socket: the tests
+assert that ``serve`` forwards the transport, host, port and path to ``mcp.run`` and that the
+listener options fall back on the ``[server]`` settings. The logging setup is stubbed out so no
+rotating log file is opened under ``tmp_path``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Final
+
+import pytest
+from fastmcp import FastMCP
+from typer.testing import CliRunner, Result
+
+from dicom_docs_mcp import cli
+
+CONFIG_TOML: Final = """\
+[source]
+xml_dir = "dicom_standart"
+
+[storage]
+cache_dir = ".cache"
+
+[index]
+parts = ["PS3.03"]
+"""
+"""A minimal configuration whose relative paths resolve under the temporary directory."""
+
+
+@pytest.fixture
+def runner() -> CliRunner:
+    """Return a Typer ``CliRunner``."""
+    return CliRunner()
+
+
+@pytest.fixture
+def recorded_run(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Patch ``FastMCP.run`` to record its keyword arguments and stub the logging setup."""
+    recorded: list[dict[str, Any]] = []
+
+    def fake_run(self: FastMCP, *args: Any, **kwargs: Any) -> None:
+        recorded.append(kwargs)
+
+    monkeypatch.setattr(FastMCP, "run", fake_run)
+    monkeypatch.setattr(cli, "setup_server_logging", lambda log_dir: None)
+    return recorded
+
+
+def _write_config(tmp_path: Path) -> Path:
+    """Write the test configuration under ``tmp_path`` and return its path."""
+    config_path = tmp_path / "dicom-docs-mcp.toml"
+    config_path.write_text(CONFIG_TOML, encoding="utf-8")
+    return config_path
+
+
+def _serve(runner: CliRunner, config_path: Path, *args: str) -> Result:
+    """Invoke ``serve`` with the test configuration and the given arguments."""
+    return runner.invoke(cli.app, ["--config", str(config_path), "serve", *args])
+
+
+def test_serve_http_passes_host_port_path(
+    runner: CliRunner, tmp_path: Path, recorded_run: list[dict[str, Any]]
+) -> None:
+    """``serve --transport http`` forwards host, port and path to ``mcp.run`` (It14 acceptance)."""
+    config_path = _write_config(tmp_path)
+    result = _serve(
+        runner,
+        config_path,
+        "--transport",
+        "http",
+        "--host",
+        "10.0.0.5",
+        "--port",
+        "9001",
+        "--path",
+        "/dicom",
+    )
+    assert result.exit_code == 0, result.stderr
+    assert len(recorded_run) == 1
+    kwargs = recorded_run[0]
+    assert kwargs["transport"] == "http"
+    assert kwargs["host"] == "10.0.0.5"
+    assert kwargs["port"] == 9001
+    assert kwargs["path"] == "/dicom"
+
+
+def test_serve_http_falls_back_on_settings(
+    runner: CliRunner, tmp_path: Path, recorded_run: list[dict[str, Any]]
+) -> None:
+    """Without listener options, ``serve`` uses the ``[server]`` settings defaults."""
+    config_path = _write_config(tmp_path)
+    result = _serve(runner, config_path, "--transport", "http")
+    assert result.exit_code == 0, result.stderr
+    kwargs = recorded_run[0]
+    assert kwargs["host"] == "127.0.0.1"
+    assert kwargs["port"] == 8765
+    assert kwargs["path"] == "/mcp"
+
+
+def test_serve_stdio_passes_transport_only(
+    runner: CliRunner, tmp_path: Path, recorded_run: list[dict[str, Any]]
+) -> None:
+    """``serve --transport stdio`` calls ``mcp.run`` with the transport and no listener options."""
+    config_path = _write_config(tmp_path)
+    result = _serve(runner, config_path, "--transport", "stdio")
+    assert result.exit_code == 0, result.stderr
+    kwargs = recorded_run[0]
+    assert kwargs["transport"] == "stdio"
+    assert "host" not in kwargs
+    assert "port" not in kwargs
+    assert "path" not in kwargs
+
+
+def test_serve_default_transport_is_stdio(
+    runner: CliRunner, tmp_path: Path, recorded_run: list[dict[str, Any]]
+) -> None:
+    """With no ``--transport``, the configured default (stdio) is used."""
+    config_path = _write_config(tmp_path)
+    result = _serve(runner, config_path)
+    assert result.exit_code == 0, result.stderr
+    assert recorded_run[0]["transport"] == "stdio"
+
+
+def test_serve_invalid_transport_is_a_usage_error(
+    runner: CliRunner, tmp_path: Path, recorded_run: list[dict[str, Any]]
+) -> None:
+    """An unknown ``--transport`` is a usage error (exit code 2) and never runs the server."""
+    config_path = _write_config(tmp_path)
+    result = _serve(runner, config_path, "--transport", "carrier-pigeon")
+    assert result.exit_code == 2
+    assert recorded_run == []
