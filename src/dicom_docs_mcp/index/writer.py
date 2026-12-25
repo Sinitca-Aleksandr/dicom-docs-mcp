@@ -40,7 +40,7 @@ from dicom_docs_mcp.docbook.records import (
     WarningRecord,
 )
 from dicom_docs_mcp.index.chunker import ChunkRecord, chunk_tags_tokens
-from dicom_docs_mcp.index.errors import IndexWriteError
+from dicom_docs_mcp.index.errors import IndexCorruptError, IndexWriteError
 from dicom_docs_mcp.index.schema import DB_FILE_NAME, READY_FILE_NAME, apply_schema
 from dicom_docs_mcp.index.vectors import VECTOR_FILE_NAME, VectorWriter
 
@@ -55,7 +55,7 @@ _FLOAT_SIZE: Final = 4
 """Bytes per float32 value."""
 
 _COVERAGE_SAMPLE: Final = 32
-"""Upper bound of rows the FTS coverage spot check samples per table."""
+"""Upper bound of the spread sample and of the newest rows the FTS coverage check takes."""
 
 _TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"\w+", re.UNICODE)
 
@@ -71,21 +71,38 @@ _FTS_SAMPLE_SQL: Final[tuple[tuple[str, str, str], ...]] = (
     (
         "chunks_fts",
         "chunks",
-        "SELECT chunk_id, embed_text, tags FROM chunks WHERE chunk_id % ? = 0 ORDER BY chunk_id",
+        "SELECT chunk_id, embed_text, tags FROM chunks WHERE chunk_id % ? = 0 "
+        f"OR chunk_id > (SELECT COALESCE(MAX(chunk_id), 0) - {_COVERAGE_SAMPLE} FROM chunks) "
+        "ORDER BY chunk_id",
     ),
     (
         "data_elements_fts",
         "data_elements",
-        "SELECT tag_int, name, keyword FROM data_elements WHERE tag_int % ? = 0 ORDER BY tag_int",
+        "SELECT tag_int, name, keyword FROM data_elements WHERE tag_int % ? = 0 "
+        f"OR tag_int > (SELECT COALESCE(MAX(tag_int), 0) - {_COVERAGE_SAMPLE} "
+        "FROM data_elements) ORDER BY tag_int",
     ),
-    ("uids_fts", "uids", "SELECT rowid, uid, name FROM uids WHERE rowid % ? = 0 ORDER BY rowid"),
+    (
+        "uids_fts",
+        "uids",
+        "SELECT rowid, uid, name FROM uids WHERE rowid % ? = 0 "
+        f"OR rowid > (SELECT COALESCE(MAX(rowid), 0) - {_COVERAGE_SAMPLE} FROM uids) "
+        "ORDER BY rowid",
+    ),
     (
         "codes_fts",
         "codes",
-        "SELECT rowid, meaning, code_value, cid FROM codes WHERE rowid % ? = 0 ORDER BY rowid",
+        "SELECT rowid, meaning, code_value, cid FROM codes WHERE rowid % ? = 0 "
+        f"OR rowid > (SELECT COALESCE(MAX(rowid), 0) - {_COVERAGE_SAMPLE} FROM codes) "
+        "ORDER BY rowid",
     ),
 )
-"""``(fts table, content table, sampling query)`` of the FTS coverage spot check."""
+"""``(fts table, content table, sampling query)`` of the FTS coverage spot check.
+
+Each query samples a spread of rows (``id % stride = 0``) plus the ``_COVERAGE_SAMPLE`` newest
+rows, so a row inserted after ``build_fts`` — which always lands at the newest ids — is always
+sampled.
+"""
 
 
 def _utc_now() -> str:
@@ -97,6 +114,25 @@ def _first_token(text: str) -> str | None:
     """Return the first alphanumeric token of ``text``, or ``None`` when it has none."""
     match = _TOKEN_RE.search(text)
     return match.group(0) if match else None
+
+
+def _reconcile_vectors_with_chunks(
+    conn: sqlite3.Connection, vectors: VectorWriter, staging_dir: Path
+) -> None:
+    """Reject a resumed staging directory whose chunk ids and vector rows disagree (plan §5.5).
+
+    ``chunks`` commits before its vectors are appended, so a crash between the two leaves the
+    vector file short and every later ``chunk_id`` misaligned with its vector row; a fresh empty
+    directory reconciles to ``0 == 0``.
+    """
+    row = conn.execute("SELECT COALESCE(MAX(chunk_id) + 1, 0) FROM chunks").fetchone()
+    next_chunk_id = int(row[0]) if row is not None else 0
+    if next_chunk_id != vectors.row_count:
+        raise IndexCorruptError(
+            f"{staging_dir / DB_FILE_NAME} resumes at chunk_id {next_chunk_id} but "
+            f"{VECTOR_FILE_NAME} holds {vectors.row_count} vector rows; the previous build died "
+            f"between the chunks commit and the vector append — delete {staging_dir} and rebuild"
+        )
 
 
 class IndexWriter:
@@ -147,18 +183,27 @@ class IndexWriter:
 
         ``provider``, ``model``, ``fingerprint`` and ``edition`` describe the embedding setup
         and the source edition; they are stored as meta rows and never overwrite existing ones,
-        so a resumed build keeps what the first run wrote.
+        so a resumed build keeps what the first run wrote. A resumed directory whose ``chunks``
+        and vector rows disagree (a crash between the chunks commit and the vector append)
+        raises :class:`IndexCorruptError` instead of misaligning later ``chunk_id``s.
         """
         if isinstance(dim, bool) or not isinstance(dim, int) or dim < 1:
             raise ValueError(f"IndexWriter dim must be an integer of at least 1, got {dim!r}")
         staging_dir = Path(staging_dir)
         staging_dir.mkdir(parents=True, exist_ok=True)
+        vectors = VectorWriter(staging_dir, dim)
         conn = sqlite3.connect(staging_dir / DB_FILE_NAME)
-        apply_schema(conn)
-        conn.commit()
-        writer = cls(conn, staging_dir, dim, VectorWriter(staging_dir, dim))
-        writer._seed_meta(provider, model, fingerprint, edition)
-        return writer
+        try:
+            apply_schema(conn)
+            conn.commit()
+            _reconcile_vectors_with_chunks(conn, vectors, staging_dir)
+            writer = cls(conn, staging_dir, dim, vectors)
+            writer._seed_meta(provider, model, fingerprint, edition)
+            return writer
+        except BaseException:
+            conn.close()
+            vectors.close()
+            raise
 
     @property
     def dim(self) -> int:
@@ -630,6 +675,10 @@ class IndexWriter:
                 problems.append(
                     f"{count} rows of {table} reference a chunk_id that does not exist in chunks"
                 )
+        # COUNT(*) on an external-content FTS5 table without MATCH reads the content table
+        # (SQLite 3.49.1 passthrough), so these two counts are always equal and this check can
+        # never fire on its own; it stays as a cheap sanity net. The sampled coverage check
+        # below is the real detector of FTS index gaps.
         for fts_table, content_table in _FTS_TABLES:
             n_fts = self._scalar(f"SELECT COUNT(*) FROM {fts_table}")
             n_content = self._scalar(f"SELECT COUNT(*) FROM {content_table}")
@@ -649,9 +698,11 @@ class IndexWriter:
     def _fts_coverage_check(self) -> list[str]:
         """Spot-check that sampled content rows are present in their FTS index.
 
-        ``count(*)`` on an external-content FTS5 table reflects the content table, so the count
-        comparison above cannot miss index gaps; this samples up to 32 rows per table and
-        matches their first token against the index by rowid.
+        ``count(*)`` on an external-content FTS5 table reads the content table (SQLite
+        passthrough), so the count comparison above cannot miss index gaps; this samples a
+        spread of rows plus the ``_COVERAGE_SAMPLE`` newest rows of every table — a row
+        inserted after ``build_fts`` always lands at the newest ids — and matches the first
+        token of each sampled row against the index by rowid.
         """
         problems: list[str] = []
         for fts_table, content_table, sample_sql in _FTS_SAMPLE_SQL:

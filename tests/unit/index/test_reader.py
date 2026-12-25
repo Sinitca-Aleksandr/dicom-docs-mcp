@@ -596,3 +596,105 @@ def test_reader_context_manager(tmp_path: Path) -> None:
     index_dir = _build_index(tmp_path)
     with IndexReader.open(index_dir) as reader:
         assert reader.chunk_count == len(_chunks())
+
+
+def _wildcard_uid(uid: str) -> UidRecord:
+    """Return a UID record whose value can hold LIKE wildcard characters."""
+    return UidRecord(
+        part=PART,
+        section_id="sect_demo",
+        table_id="tbl_uid",
+        anchor_id="sect_demo",
+        uid=uid,
+        name=f"Demo UID {uid}",
+        uid_type="Demo",
+    )
+
+
+def test_uids_by_prefix_escapes_like_wildcards(tmp_path: Path) -> None:
+    """``%``, ``_`` and ``\\`` in the prefix match literally, not as LIKE wildcards."""
+    staging = tmp_path / "staging"
+    with IndexWriter.open(staging, DIM) as writer:
+        for uid in ("1.2.3", "1.2.34", "1.2.%", "1.2_x", "a\\b"):
+            writer.insert_uid(_wildcard_uid(uid))
+        writer.build_fts()
+        writer.write_ready("fp-esc")
+    index_dir = tmp_path / "index"
+    staging.rename(index_dir)
+    reader = IndexReader.open(index_dir)
+    try:
+        assert [row.uid for row in reader.uids_by_prefix("1.2.3", 10)] == ["1.2.3", "1.2.34"]
+        assert [row.uid for row in reader.uids_by_prefix("1.2.%", 10)] == ["1.2.%"]
+        assert [row.uid for row in reader.uids_by_prefix("1.2_", 10)] == ["1.2_x"]
+        assert [row.uid for row in reader.uids_by_prefix("a\\", 10)] == ["a\\b"]
+        assert reader.uids_by_prefix("%", 10) == []
+    finally:
+        reader.close()
+
+
+def test_part_corrupt_warnings_json_raises(tmp_path: Path) -> None:
+    """A ``parts.warnings_json`` that is not JSON raises ``IndexCorruptError``."""
+    index_dir = _build_index(tmp_path)
+    conn = sqlite3.connect(index_dir / "index.db")
+    try:
+        conn.execute("UPDATE parts SET warnings_json = 'not json' WHERE part = ?", (PART,))
+        conn.commit()
+    finally:
+        conn.close()
+    reader = IndexReader.open(index_dir)
+    try:
+        with pytest.raises(IndexCorruptError, match="warnings_json"):
+            reader.part(PART)
+    finally:
+        reader.close()
+
+
+def test_part_warnings_json_not_a_list_raises(tmp_path: Path) -> None:
+    """A ``parts.warnings_json`` that is valid JSON but not a list raises ``IndexCorruptError``."""
+    index_dir = _build_index(tmp_path)
+    conn = sqlite3.connect(index_dir / "index.db")
+    try:
+        conn.execute("UPDATE parts SET warnings_json = '{\"a\": 1}' WHERE part = ?", (PART,))
+        conn.commit()
+    finally:
+        conn.close()
+    reader = IndexReader.open(index_dir)
+    try:
+        with pytest.raises(IndexCorruptError, match="warnings_json"):
+            reader.part(PART)
+    finally:
+        reader.close()
+
+
+def test_table_corrupt_header_json_raises(tmp_path: Path) -> None:
+    """A ``tables.header_json`` that is not JSON raises ``IndexCorruptError``."""
+    index_dir = _build_index(tmp_path)
+    conn = sqlite3.connect(index_dir / "index.db")
+    try:
+        conn.execute("UPDATE tables SET header_json = '[broken' WHERE part = ?", (PART,))
+        conn.commit()
+    finally:
+        conn.close()
+    reader = IndexReader.open(index_dir)
+    try:
+        with pytest.raises(IndexCorruptError, match="header_json"):
+            reader.table(PART, "tbl_demo")
+    finally:
+        reader.close()
+
+
+def test_table_corrupt_rows_json_raises(tmp_path: Path) -> None:
+    """A ``tables.rows_json`` that is not JSON raises ``IndexCorruptError``."""
+    index_dir = _build_index(tmp_path)
+    conn = sqlite3.connect(index_dir / "index.db")
+    try:
+        conn.execute("UPDATE tables SET rows_json = '[1, 2' WHERE part = ?", (PART,))
+        conn.commit()
+    finally:
+        conn.close()
+    reader = IndexReader.open(index_dir)
+    try:
+        with pytest.raises(IndexCorruptError, match="rows_json"):
+            reader.table(PART, "tbl_demo")
+    finally:
+        reader.close()

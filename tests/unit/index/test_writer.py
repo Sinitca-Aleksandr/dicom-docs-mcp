@@ -14,13 +14,23 @@ import pytest
 
 from dicom_docs_mcp.constants import EXTRACTOR_VERSION, SCHEMA_VERSION
 from dicom_docs_mcp.docbook.records import (
+    AnchorRecord,
+    CodeRecord,
+    ContextGroupRecord,
+    DataElementRecord,
     IodModuleRecord,
     IodRecord,
     PartRecord,
+    PlaceholderElementRecord,
     SectionRecord,
+    SopClassRecord,
+    TableRecord,
+    UidRecord,
+    UsageRecord,
     WarningRecord,
 )
 from dicom_docs_mcp.index.chunker import ChunkKind, ChunkRecord
+from dicom_docs_mcp.index.errors import IndexCorruptError
 from dicom_docs_mcp.index.vectors import VectorMatrix
 from dicom_docs_mcp.index.writer import IndexWriter
 
@@ -358,3 +368,224 @@ def test_close_is_idempotent_and_context_manager_closes(tmp_path: Path) -> None:
     writer.close()
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
         writer.integrity_check()
+
+
+def test_every_insert_method_commits_its_unit(tmp_path: Path) -> None:
+    """Every insert method leaves no open transaction; one unit is one transaction (§5.3)."""
+    writer = _writer(tmp_path)
+    try:
+        writer.insert_part(PartRecord("PS3.06", "2026e", "Data Dictionary", "dicom-part06"))
+        assert not writer._conn.in_transaction
+        writer.insert_anchors(
+            [AnchorRecord("PS3.06", "sect_demo", "section", "9.1", "Demo Section", "sect_demo")]
+        )
+        assert not writer._conn.in_transaction
+        writer.insert_section(_section())
+        assert not writer._conn.in_transaction
+        writer.insert_table(
+            TableRecord(
+                part="PS3.06",
+                table_id="tbl_demo",
+                section_id="sect_demo",
+                label="",
+                caption="Demo Table",
+                role="generic",
+                header=("Tag", "Name"),
+                rows=(("Tag", "Name"),),
+                markdown="| Tag |\n| --- |\n| Tag |",
+            )
+        )
+        assert not writer._conn.in_transaction
+        chunk_ids = writer.insert_chunks([_chunk()], _vectors(1, 1))
+        assert not writer._conn.in_transaction
+        writer.insert_chunk_tags(chunk_ids[0], [0x00100010])
+        assert not writer._conn.in_transaction
+        writer.insert_chunk_iods(chunk_ids[0], [1])
+        assert not writer._conn.in_transaction
+        writer.insert_chunk_modalities(chunk_ids[0], ["CT"])
+        assert not writer._conn.in_transaction
+        writer.insert_data_element(
+            DataElementRecord(
+                tag_int=0x00100010,
+                group_n=0x0010,
+                element_n=0x0010,
+                tag_str="(0010,0010)",
+                name="PatientName",
+                keyword="PatientName",
+                vr="PN",
+                vm="1",
+                registry="data",
+                retired=False,
+                part="PS3.06",
+                section_id="sect_demo",
+                anchor_id="tbl_demo",
+            )
+        )
+        assert not writer._conn.in_transaction
+        writer.insert_placeholder(
+            PlaceholderElementRecord(
+                part="PS3.06",
+                section_id="sect_demo",
+                anchor_id="tbl_demo",
+                tag_str="(50xx,xxxx)",
+                name="Demo Element",
+                keyword="DemoElement",
+                vr="UC",
+                vm="1",
+                registry="data",
+            )
+        )
+        assert not writer._conn.in_transaction
+        writer.insert_usage(
+            UsageRecord(
+                part="PS3.06",
+                section_id="sect_demo",
+                anchor_id="tbl_demo",
+                table_id="tbl_demo",
+                row_ord=0,
+                owner_kind="module",
+                owner_name="Demo Module",
+                tag_int=0x00100010,
+                name="PatientName",
+                type_code="1",
+                description_md="The patient name",
+            )
+        )
+        assert not writer._conn.in_transaction
+        iod_id = writer.insert_iod(IodRecord("PS3.06", "CT Image", "CT Image IOD", "sect_iod"))
+        assert not writer._conn.in_transaction
+        writer.insert_iod_module(
+            iod_id,
+            1,
+            IodModuleRecord(
+                part="PS3.06",
+                iod_name="CT Image",
+                ie="Patient Module",
+                module_name="Patient Module",
+                usage="M",
+                reference_id="sect_pt",
+                reference_targetdoc="",
+            ),
+        )
+        assert not writer._conn.in_transaction
+        writer.insert_iod_modalities(iod_id, ["CT", "MR"])
+        assert not writer._conn.in_transaction
+        module_id = writer.insert_module("PS3.06", "sect_mod", "Patient Module")
+        assert not writer._conn.in_transaction
+        macro_id = writer.insert_macro("PS3.06", "sect_mac", "Demo Macro")
+        assert not writer._conn.in_transaction
+        writer.insert_include("macro", macro_id, module_id)
+        assert not writer._conn.in_transaction
+        writer.insert_sop_class(
+            SopClassRecord("PS3.06", "sect_sop", "1.2.840.10008.1.1", "Verification", "")
+        )
+        assert not writer._conn.in_transaction
+        writer.insert_uid(
+            UidRecord(
+                part="PS3.06",
+                section_id="sect_demo",
+                table_id="tbl_uid",
+                anchor_id="sect_demo",
+                uid="1.2.840.10008.1.1",
+                name="Verification SOP Class UID",
+                uid_type="SOP Class",
+            )
+        )
+        assert not writer._conn.in_transaction
+        writer.insert_context_group(
+            ContextGroupRecord(
+                part="PS3.06",
+                cid="CID 1",
+                title="Demo Code Set",
+                uid="1.2.840.10008.2.6.1",
+                keyword="DemoCodeSet",
+                section_id="sect_cid",
+                description_md="Demo description",
+            )
+        )
+        assert not writer._conn.in_transaction
+        writer.insert_code(CodeRecord("PS3.06", "CID 1", "110128", "DCM", "DEMO MEANING", False))
+        assert not writer._conn.in_transaction
+        writer.insert_warning(WarningRecord("PS3.06", "sect_demo", "demo problem"))
+        assert not writer._conn.in_transaction
+        writer.build_fts()
+        assert not writer._conn.in_transaction
+        conn = sqlite3.connect(_db_path(tmp_path))
+        try:
+            rows = conn.execute(
+                "SELECT modality FROM iod_modalities WHERE iod_id = ? ORDER BY modality",
+                (iod_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        assert [str(row[0]) for row in rows] == ["CT", "MR"]
+    finally:
+        writer.close()
+
+
+def test_open_rejects_vector_file_short_of_chunks(tmp_path: Path) -> None:
+    """A resumed directory whose vector file is short of its chunks is corrupt (plan §5.5)."""
+    staging = tmp_path / "staging"
+    writer = IndexWriter.open(staging, DIM)
+    writer.insert_section(_section())
+    writer.insert_chunks([_chunk(), _chunk(ord_=1)], _vectors(2, 1))
+    writer.close()
+    path = staging / "vectors.f32"
+    with open(path, "r+b") as handle:
+        handle.truncate(path.stat().st_size - DIM * 4)
+    with pytest.raises(IndexCorruptError, match="vector rows"):
+        IndexWriter.open(staging, DIM)
+
+
+def test_open_resumes_when_chunks_and_vectors_agree(tmp_path: Path) -> None:
+    """A consistent staging directory resumes and the chunk ids continue after the rows."""
+    staging = tmp_path / "staging"
+    writer = IndexWriter.open(staging, DIM)
+    writer.insert_section(_section())
+    writer.insert_chunks([_chunk()], _vectors(1, 1))
+    writer.close()
+    resumed = IndexWriter.open(staging, DIM)
+    try:
+        assert resumed.vectors.row_count == 1
+        assert resumed.insert_chunks([_chunk(ord_=1)], _vectors(1, 2)) == [1]
+        assert resumed.vectors.row_count == 2
+    finally:
+        resumed.close()
+
+
+def test_open_rejects_truncated_vector_file_before_connecting(tmp_path: Path) -> None:
+    """A truncated ``vectors.f32`` fails the open before the database connection is made."""
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    (staging / "vectors.f32").write_bytes(b"\x00" * (DIM * 4 + 2))
+    with pytest.raises(IndexCorruptError, match="multiple"):
+        IndexWriter.open(staging, DIM)
+    assert not (staging / "index.db").exists()
+
+
+def test_integrity_check_detects_chunk_inserted_after_build_fts(tmp_path: Path) -> None:
+    """A chunk added after ``build_fts`` is reported by the FTS coverage spot check."""
+    writer = _writer(tmp_path)
+    try:
+        _minimal_built(writer)
+        writer.insert_chunks([_chunk(ord_=1, text="late chunk")], _vectors(1, 2))
+        problems = writer.integrity_check()
+        assert any("chunks_fts" in problem and "row 1" in problem for problem in problems)
+    finally:
+        writer.close()
+
+
+def test_integrity_check_fts_coverage_samples_newest_rows(tmp_path: Path) -> None:
+    """The coverage check always samples the newest ids, so a late chunk is caught at scale."""
+    writer = _writer(tmp_path)
+    try:
+        writer.insert_section(_section())
+        many = [_chunk(ord_=index, text=f"chunk text {index}") for index in range(65)]
+        writer.insert_chunks(many, _vectors(65, 1))
+        writer.build_fts()
+        writer.insert_chunks([_chunk(ord_=65, text="late chunk")], _vectors(1, 2))
+        problems = writer.integrity_check()
+        assert len(problems) == 1
+        assert "chunks_fts" in problems[0] and "row 65" in problems[0]
+    finally:
+        writer.close()

@@ -87,8 +87,9 @@ def search_chunks(
     ``match`` is raw query text (tokenized, quoted, AND first with OR fallback).
     ``candidate_sql`` is a self-contained SQL expression of chunk ids — a literal list or a
     subquery such as ``SELECT chunk_id FROM chunk_tags WHERE tag_int = 66064``; when given,
-    only those chunks are searched. ``bm25_score`` is the raw ``bm25()`` value: more negative
-    is more relevant.
+    only those chunks are searched. It is embedded into the query verbatim, so it must be a
+    trusted, build-time SQL expression — never put user-derived values into it.
+    ``bm25_score`` is the raw ``bm25()`` value: more negative is more relevant.
     """
     tokens = _require_tokens(match, "search_chunks")
     sql = (

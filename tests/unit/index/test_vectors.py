@@ -4,12 +4,14 @@ close semantics that release the memory map."""
 
 from __future__ import annotations
 
+import mmap
 from pathlib import Path
-from typing import Final, cast
+from typing import IO, Final, cast
 
 import numpy as np
 import pytest
 
+from dicom_docs_mcp.index import vectors as vectors_module
 from dicom_docs_mcp.index.errors import IndexCorruptError
 from dicom_docs_mcp.index.vectors import VECTOR_FILE_NAME, VectorMatrix, VectorWriter
 
@@ -227,3 +229,39 @@ def test_matrix_close_is_idempotent_and_blocks_queries(tmp_path: Path) -> None:
     path.unlink()
     with pytest.raises(IndexCorruptError, match="does not exist"):
         VectorMatrix.open(path, 10, DIM)
+
+
+def test_writer_appends_little_endian_float32(tmp_path: Path) -> None:
+    """Rows land on disk as little-endian float32 (plan §5.5) on every platform."""
+    writer = VectorWriter(tmp_path, DIM)
+    row = np.zeros((1, DIM), dtype=np.float32)
+    row[0, 0] = 1.0
+    row[0, 1] = 2.0
+    writer.append(row)
+    writer.close()
+    raw = _matrix_file(tmp_path).read_bytes()
+    assert raw[:8] == np.array([1.0, 2.0], dtype="<f4").tobytes()
+
+
+def test_matrix_open_closes_the_file_when_mapping_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing ``mmap`` still closes the file handle: no leak on the exception path."""
+    path, _vectors = _written_matrix(tmp_path, 5, 1)
+    held: list[IO[bytes]] = []
+    real_open = open
+
+    def tracking_open(file: Path, mode: str = "rb") -> IO[bytes]:
+        handle = real_open(file, mode)
+        held.append(handle)
+        return handle
+
+    def failing_mmap(*args: object, **kwargs: object) -> mmap.mmap:
+        raise OSError("boom")
+
+    monkeypatch.setattr(vectors_module, "open", tracking_open, raising=False)
+    monkeypatch.setattr(mmap, "mmap", failing_mmap)
+    with pytest.raises(OSError, match="boom"):
+        VectorMatrix.open(path, 5, DIM)
+    assert held
+    assert held[0].closed

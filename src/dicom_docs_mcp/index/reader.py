@@ -363,7 +363,18 @@ class IndexReader:
         if row is None:
             return None
         number = int(row[1]) if row[1] is not None else None
-        raw_warnings = json.loads(str(row[8])) if row[8] else []
+        try:
+            raw_warnings = json.loads(str(row[8])) if row[8] else []
+        except ValueError as exc:
+            raise IndexCorruptError(
+                f"parts.warnings_json of part {row[0]!r} is not valid JSON: {exc}; "
+                "rebuild the index"
+            ) from exc
+        if not isinstance(raw_warnings, list):
+            raise IndexCorruptError(
+                f"parts.warnings_json of part {row[0]!r} must be a JSON list, got "
+                f"{type(raw_warnings).__name__}; rebuild the index"
+            )
         warnings = tuple(
             WarningRow(
                 section_id=str(entry.get("section_id", "")), message=str(entry.get("message", ""))
@@ -436,8 +447,27 @@ class IndexReader:
         )
         if row is None:
             return None
-        header = tuple(str(cell) for cell in json.loads(str(row[6]))) if row[6] else ()
-        raw_rows = json.loads(str(row[7])) if row[7] else []
+        try:
+            header_cells = json.loads(str(row[6])) if row[6] else []
+        except ValueError as exc:
+            raise IndexCorruptError(
+                f"tables.header_json of table {row[0]!r}/{row[1]!r} is not valid JSON: {exc}; "
+                "rebuild the index"
+            ) from exc
+        try:
+            raw_rows = json.loads(str(row[7])) if row[7] else []
+        except ValueError as exc:
+            raise IndexCorruptError(
+                f"tables.rows_json of table {row[0]!r}/{row[1]!r} is not valid JSON: {exc}; "
+                "rebuild the index"
+            ) from exc
+        if not isinstance(header_cells, list) or not isinstance(raw_rows, list):
+            raise IndexCorruptError(
+                f"tables.header_json and rows_json of table {row[0]!r}/{row[1]!r} must be JSON "
+                f"lists, got {type(header_cells).__name__} and {type(raw_rows).__name__}; "
+                "rebuild the index"
+            )
+        header = tuple(str(cell) for cell in header_cells)
         rows = tuple(tuple(str(cell) for cell in raw_row) for raw_row in raw_rows)
         return TableRecord(
             part=str(row[0]),
@@ -607,13 +637,17 @@ class IndexReader:
         return _uid_row(row) if row is not None else None
 
     def uids_by_prefix(self, prefix: str, limit: int = 20) -> list[UidRow]:
-        """Return up to ``limit`` UID rows whose UID starts with ``prefix``, ordered by UID."""
+        """Return up to ``limit`` UID rows whose UID starts with ``prefix``, ordered by UID.
+
+        ``%``, ``_`` and ``\\`` inside ``prefix`` match literally (LIKE ``ESCAPE '\\'``).
+        """
+        escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         rows = (
             self.connection()
             .execute(
                 "SELECT uid, name, uid_type, part, section_id, anchor_id FROM uids "
-                "WHERE uid LIKE ? ORDER BY uid LIMIT ?",
-                (f"{prefix}%", limit),
+                "WHERE uid LIKE ? ESCAPE '\\' ORDER BY uid LIMIT ?",
+                (f"{escaped}%", limit),
             )
             .fetchall()
         )
@@ -807,7 +841,11 @@ class IndexReader:
     def search_chunks(
         self, query: str, limit: int = 8, candidate_sql: str | None = None
     ) -> list[tuple[int, float]]:
-        """Return ``(chunk_id, bm25_score)`` pairs for ``query``, best first (plan §5.11)."""
+        """Return ``(chunk_id, bm25_score)`` pairs for ``query``, best first (plan §5.11).
+
+        ``candidate_sql`` is a trusted, build-time SQL expression of chunk ids; it is embedded
+        into the query verbatim, so never pass user-derived values into it.
+        """
         return fts.search_chunks(self.connection(), query, candidate_sql, limit)
 
     def search_data_elements(self, query: str, limit: int = 8) -> list[tuple[int, float]]:

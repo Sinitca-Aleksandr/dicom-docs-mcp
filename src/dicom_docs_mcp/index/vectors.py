@@ -79,7 +79,9 @@ class VectorWriter:
     def append(self, vectors: np.typing.NDArray[np.float32]) -> None:
         """Append ``vectors`` (``[n, dim]`` float32; L2-normalization is the caller's job).
 
-        Raises ``ValueError`` on a wrong dtype, shape or dimension without writing anything.
+        Rows land on disk as little-endian float32 (plan §5.5) whatever the platform byte
+        order. Raises ``ValueError`` on a wrong dtype, shape or dimension without writing
+        anything.
         """
         array = np.asarray(vectors)
         if array.dtype != np.float32:
@@ -98,7 +100,7 @@ class VectorWriter:
                 "was opened with a different embedding dimension"
             )
         if array.shape[0] > 0:
-            self._handle.write(np.ascontiguousarray(array).tobytes())
+            self._handle.write(np.ascontiguousarray(array, dtype="<f4").tobytes())
         self._count += int(array.shape[0])
         self._handle.flush()
 
@@ -171,8 +173,12 @@ class VectorMatrix:
         matrix = cls(n, dim)
         if n > 0:
             matrix._file = open(path, "rb")
-            matrix._mmap = mmap.mmap(matrix._file.fileno(), 0, access=mmap.ACCESS_READ)
-            matrix._data = np.frombuffer(matrix._mmap, dtype="<f4").reshape(n, dim)
+            try:
+                matrix._mmap = mmap.mmap(matrix._file.fileno(), 0, access=mmap.ACCESS_READ)
+                matrix._data = np.frombuffer(matrix._mmap, dtype="<f4").reshape(n, dim)
+            except BaseException:
+                matrix.close()
+                raise
         return matrix
 
     @property
