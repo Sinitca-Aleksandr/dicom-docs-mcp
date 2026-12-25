@@ -10,11 +10,13 @@ to stderr, command output goes to stdout, and the exit codes follow the contract
 
 from __future__ import annotations
 
+import atexit
 import json
 import logging
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Final, NoReturn
@@ -29,8 +31,16 @@ from dicom_docs_mcp.embedding.base import EmbeddingError, EmbeddingProvider
 from dicom_docs_mcp.embedding.factory import create_provider
 from dicom_docs_mcp.index import lookups
 from dicom_docs_mcp.index.errors import IndexCorruptError, IndexNotReadyError
-from dicom_docs_mcp.index.jobs import JobBusyError, JobRunner, JobState, ProgressFn, load_job_state
-from dicom_docs_mcp.index.manager import IndexHandle, IndexManager
+from dicom_docs_mcp.index.jobs import (
+    JOB_STATE_KEY,
+    Job,
+    JobBusyError,
+    JobRunner,
+    JobState,
+    ProgressFn,
+    load_job_state,
+)
+from dicom_docs_mcp.index.manager import BuildReason, IndexHandle, IndexManager
 from dicom_docs_mcp.index.pipeline import BuildError, BuildResult
 from dicom_docs_mcp.index.schema import READY_FILE_NAME
 from dicom_docs_mcp.index.search import hybrid_search, resolve_filters
@@ -46,7 +56,10 @@ from dicom_docs_mcp.models import (
     TagLookupResults,
     UidLookupResults,
 )
-from dicom_docs_mcp.source.check import check_remote_edition, load_state
+from dicom_docs_mcp.source.check import check_remote_edition, load_state, save_state
+
+logger: Final = logging.getLogger("dicom_docs_mcp.cli")
+"""Logger of the CLI module; warnings about unreadable state files and interrupted jobs."""
 
 __all__ = ["app", "main"]
 
@@ -119,7 +132,7 @@ def _make_manager(config: LoadedConfig) -> IndexManager:
     return IndexManager(config, _provider_factory(config))
 
 
-def _build(manager: IndexManager, *, force: bool) -> BuildResult:
+def _build(manager: IndexManager, *, force: bool, reason: BuildReason | None = None) -> BuildResult:
     """Run the build with a rich progress bar on stderr and return its result."""
     with RichProgress(console=Console(stderr=True)) as progress:
         task = progress.add_task("build", total=None)
@@ -127,7 +140,7 @@ def _build(manager: IndexManager, *, force: bool) -> BuildResult:
         def report(done: int, total: int, message: str) -> None:
             progress.update(task, completed=done, total=total or None, description=message)
 
-        return manager.build(force=force, progress=report)
+        return manager.build(reason=reason, force=force, progress=report)
 
 
 def _report_build(result: BuildResult) -> None:
@@ -139,12 +152,20 @@ def _report_build(result: BuildResult) -> None:
 
 
 def _read_json(path: Path) -> object:
-    """Return the JSON document at ``path``, or ``None`` when it is absent or unreadable."""
+    """Return the JSON document at ``path``, or ``None`` when it is absent or unreadable.
+
+    An absent file is silent; a present file that cannot be read or parsed is warned about so a
+    corrupt ``CURRENT.json`` or ``READY`` is not mistaken for a missing one (§7.4: never swallow).
+    """
     if not path.is_file():
         return None
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError as exc:
+        logger.warning("could not read %s: %s", path, exc)
+        return None
+    except ValueError as exc:
+        logger.warning("could not parse the JSON at %s: %s", path, exc)
         return None
 
 
@@ -198,22 +219,52 @@ def init(
             typer.echo("The index is up to date; nothing to do.")
             return
         if not wait:
-            _start_background(config, manager, force=force)
+            _start_background(config, manager, force=force, reason=reason)
             return
         try:
-            _report_build(_build(manager, force=force))
+            _report_build(_build(manager, force=force, reason=reason))
         finally:
             manager.close()
 
 
-def _start_background(config: LoadedConfig, manager: IndexManager, *, force: bool) -> None:
+def _register_dead_job_cleanup(job: Job, state_path: Path) -> None:
+    """Finalize ``job`` on CLI exit so a build killed by process exit is not reported building.
+
+    ``init --no-wait`` runs the build on a daemon thread; when this process exits the build is
+    killed and the persisted state would keep ``finished_at=None`` forever, making ``status``
+    report a dead job as ``building``. The real background-build lifecycle is owned by It15.
+    """
+
+    def _cleanup() -> None:
+        state = job.state
+        if state.finished_at is not None:
+            return
+        finalized = replace(
+            state,
+            finished_at=datetime.now(UTC).isoformat(),
+            error="the CLI process exited before the build completed",
+        )
+        try:
+            data = load_state(state_path)
+            data[JOB_STATE_KEY] = finalized.to_json()
+            save_state(state_path, data)
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning("could not finalize the interrupted job state: %s", exc)
+
+    atexit.register(_cleanup)
+
+
+def _start_background(
+    config: LoadedConfig, manager: IndexManager, *, force: bool, reason: BuildReason | None = None
+) -> None:
     """Start the build on a background job and tell where its state lives (plan §5.3)."""
     runner = JobRunner(config.state_path)
 
     def run(progress: ProgressFn) -> None:
-        manager.build(force=force, progress=progress)
+        manager.build(reason=reason, force=force, progress=progress)
 
-    runner.run(run)
+    job = runner.run(run)
+    _register_dead_job_cleanup(job, config.state_path)
     typer.echo(
         'The build runs in the background; its state is the "job" key of '
         f'{config.state_path}. Run "dicom-docs-mcp status" to watch it.'
@@ -251,7 +302,7 @@ def update(
             ):
                 typer.echo("Aborted.")
                 return
-            _report_build(_build(manager, force=force))
+            _report_build(_build(manager, force=force, reason=reason))
         finally:
             manager.close()
 
@@ -330,6 +381,10 @@ def _status_result(config: LoadedConfig, manager: IndexManager) -> StatusResult:
         index = StatusIndex(status="missing")
     return StatusResult(
         edition=edition,
+        # §5.11 is ambiguous when a remote edition is known but no local index exists
+        # (``edition is None``): this reports ``update_available=False`` because there is no
+        # installed edition to update. It15's ``get_status`` owns the semantics and should
+        # decide; the behaviour is intentionally left unchanged here.
         update_available=remote is not None and edition is not None and remote != edition,
         index=index,
         job=_status_job(job_state),
@@ -477,7 +532,8 @@ def search(
         str | None, typer.Option("--iod", help="IOD name filter (exact or unique substring).")
     ] = None,
     limit: Annotated[
-        int | None, typer.Option("--limit", min=1, help="Largest number of hits.")
+        int | None,
+        typer.Option("--limit", min=1, max=25, help="Largest number of hits (1..25)."),
     ] = None,
 ) -> None:
     """Hybrid vector and keyword search over the active index (plan §5.11 search_docs)."""

@@ -9,7 +9,9 @@ models and stdout purity (rich logs and progress stay on stderr).
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -24,10 +26,10 @@ from dicom_docs_mcp import cli
 from dicom_docs_mcp.config import EmbeddingSettings, LoadedConfig, load_config
 from dicom_docs_mcp.embedding.base import EmbeddingProvider
 from dicom_docs_mcp.embedding.fake import FakeEmbedding
-from dicom_docs_mcp.index.jobs import Job, ProgressFn
+from dicom_docs_mcp.index.jobs import JOB_STATE_KEY, Job, ProgressFn
 from dicom_docs_mcp.index.manager import IndexManager
 from dicom_docs_mcp.models import StatusResult
-from dicom_docs_mcp.source.check import save_state
+from dicom_docs_mcp.source.check import load_state, save_state
 from dicom_docs_mcp.source.discovery import EditionInfo, RemoteFile
 from dicom_docs_mcp.source.downloader import DownloadReport
 
@@ -387,6 +389,21 @@ class _InlineJobRunner:
         return Job()
 
 
+class _KilledBuildJobRunner:
+    """A JobRunner stand-in that leaves an unfinished job state, as a build killed by the CLI
+    process exiting would: the state is persisted with ``finished_at=None`` and never finalized."""
+
+    def __init__(self, state_path: Path) -> None:
+        self.state_path = state_path
+
+    def run(self, fn: Callable[[ProgressFn], None]) -> Job:
+        job = Job()
+        data = load_state(self.state_path)
+        data[JOB_STATE_KEY] = job.state.to_json()
+        save_state(self.state_path, data)
+        return job
+
+
 # --- usage errors and help ------------------------------------------------------------------------
 
 
@@ -398,9 +415,10 @@ def test_no_command_is_a_usage_error(runner: CliRunner) -> None:
 
 
 def test_unknown_command_is_a_usage_error(runner: CliRunner) -> None:
-    """An unknown command is a usage error with exit code 2."""
+    """An unknown command is a usage error with exit code 2 and a clear message."""
     result = runner.invoke(cli.app, ["bogus"])
     assert result.exit_code == 2
+    assert "No such command" in result.stderr
 
 
 def test_help_lists_every_command_but_serve(runner: CliRunner) -> None:
@@ -480,6 +498,39 @@ def test_init_no_wait_builds_in_the_background(
     assert result.exit_code == 0, result.stderr
     assert "background" in result.stdout
     assert list((tmp_path / ".cache" / "index").glob("*/READY"))
+
+
+def test_init_no_wait_does_not_leave_status_building(
+    runner: CliRunner, tmp_path: Path, hooked: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a ``--no-wait`` build and a CLI exit, ``status`` must not report a dead job building.
+
+    The killed build leaves ``finished_at=None``; the CLI registers an ``atexit`` hook that
+    finalizes the job state on exit, so a later ``status`` no longer reports ``building``.
+    """
+    config_path = tmp_path / "dicom-docs-mcp.toml"
+    config_path.write_text(CONFIG_TOML, encoding="utf-8")
+    hooked(_write_corpus(tmp_path / "corpus"))
+    monkeypatch.setattr(cli, "JobRunner", _KilledBuildJobRunner)
+
+    cleanup: list[Callable[[], None]] = []
+    monkeypatch.setattr(cli.atexit, "register", lambda fn, *args: cleanup.append(fn))
+
+    result = runner.invoke(cli.app, ["--config", str(config_path), "init", "--no-wait"])
+    assert result.exit_code == 0, result.stderr
+
+    # While the killed job is still recorded as unfinished, status reports "building".
+    before = _invoke(runner, config_path, "status", "--json")
+    assert json.loads(before.stdout)["index"]["status"] == "building"
+
+    # Simulate the CLI process exiting by running the registered atexit finalizer.
+    assert cleanup, "the CLI must register an atexit hook to finalize an interrupted job"
+    for finalize in cleanup:
+        finalize()
+
+    after = _invoke(runner, config_path, "status", "--json")
+    assert after.exit_code == 0, after.stderr
+    assert json.loads(after.stdout)["index"]["status"] != "building"
 
 
 def test_init_download_failure_is_an_error(runner: CliRunner, tmp_path: Path, hooked: Any) -> None:
@@ -583,6 +634,21 @@ def test_status_error_when_the_index_directory_is_gone(
     assert json.loads(result.stdout)["index"]["status"] == "error"
 
 
+def test_status_warns_on_a_corrupt_pointer(
+    runner: CliRunner, ready_base: tuple[Path, LoadedConfig], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A present-but-corrupt ``CURRENT.json`` is warned about, not silently read as missing."""
+    config_path, config = ready_base
+    config.current_pointer.write_text("{not valid json", encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        result = _invoke(runner, config_path, "status")
+    assert result.exit_code == 0, result.stderr
+    cli_messages = [
+        record.getMessage() for record in caplog.records if record.name == "dicom_docs_mcp.cli"
+    ]
+    assert any("could not parse" in message for message in cli_messages), cli_messages
+
+
 # --- check-update -------------------------------------------------------------------------------
 
 
@@ -636,11 +702,18 @@ def test_search_finds_hits(
 def test_search_with_filters(
     runner: CliRunner, ready_base: tuple[Path, LoadedConfig], fake_provider: None
 ) -> None:
-    """``search`` accepts the part and limit filters."""
+    """``search`` caps the hits at ``--limit``; the part filter is accepted (plan §5.11).
+
+    Every chunk of the invented corpus is generic (its IODs are not in the modality mapping), so
+    the part filter cannot shrink the candidate set here; the limit is the observable filter. The
+    query matches four chunks, so ``--limit 2`` must return at most two (four if it were ignored).
+    """
     config_path, _config = ready_base
     result = _invoke(runner, config_path, "search", "Invented", "--part", "PS3.03", "--limit", "2")
     assert result.exit_code == 0, result.stderr
     assert "candidate chunk(s)" in result.stdout
+    hit_lines = [line for line in result.stdout.splitlines() if re.match(r"\d+\. \[", line)]
+    assert 0 < len(hit_lines) <= 2, result.stdout
 
 
 def test_search_part_outside_the_index_is_a_usage_error(
@@ -659,6 +732,15 @@ def test_search_bad_limit_is_a_usage_error(
     """``--limit 0`` breaks the click range: exit code 2."""
     config_path, _config = ready_base
     result = _invoke(runner, config_path, "search", "Invented", "--limit", "0")
+    assert result.exit_code == 2
+
+
+def test_search_limit_above_max_is_a_usage_error(
+    runner: CliRunner, ready_base: tuple[Path, LoadedConfig], fake_provider: None
+) -> None:
+    """``--limit 26`` exceeds the §5.11 maximum of 25: exit code 2, not a silent clamp."""
+    config_path, _config = ready_base
+    result = _invoke(runner, config_path, "search", "Invented", "--limit", "26")
     assert result.exit_code == 2
 
 
