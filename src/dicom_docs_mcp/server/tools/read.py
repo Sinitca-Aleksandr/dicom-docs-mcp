@@ -56,6 +56,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
     ) -> CallToolResult:
         """Read one section with its parent, children and tables, paging long prose."""
         handle = ctx.acquire()
+        key = handle.key
         try:
             result = lookups.read_section(
                 handle.reader,
@@ -69,7 +70,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             )
         finally:
             handle.close()
-        result = ctx.fill(result, handle.key)
+        result = ctx.fill(result, key)
         return CallToolResult(
             content=[TextContent(type="text", text=formatting.render_section(result))],
             structured_content=result.model_dump(mode="json"),

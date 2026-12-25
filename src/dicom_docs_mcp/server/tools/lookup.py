@@ -60,6 +60,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
     ) -> CallToolResult:
         """Look up data elements by tag or keyword: registry, usages, definitions, mentions."""
         handle = ctx.acquire()
+        key = handle.key
         try:
             result = lookups.lookup_tags(
                 handle.reader,
@@ -73,7 +74,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             )
         finally:
             handle.close()
-        result = ctx.fill(result, handle.key)
+        result = ctx.fill(result, key)
         return CallToolResult(
             content=[TextContent(type="text", text=formatting.render_tags(result))],
             structured_content=result.model_dump(mode="json"),
@@ -102,6 +103,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
         if uid is None and name is None:
             raise ToolError("lookup_uid needs a uid or a name")
         handle = ctx.acquire()
+        key = handle.key
         try:
             result = lookups.lookup_uids(
                 handle.reader,
@@ -113,7 +115,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             )
         finally:
             handle.close()
-        result = ctx.fill(result, handle.key)
+        result = ctx.fill(result, key)
         return CallToolResult(
             content=[TextContent(type="text", text=formatting.render_uids(result))],
             structured_content=result.model_dump(mode="json"),

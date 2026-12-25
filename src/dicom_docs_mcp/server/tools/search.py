@@ -7,7 +7,7 @@ chunk kind, fills ``edition`` / ``update_available`` and returns the §5.11 mode
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Final
 
 from fastmcp import FastMCP
 from mcp.types import CallToolResult, TextContent
@@ -18,6 +18,12 @@ from dicom_docs_mcp.models import SearchResult
 from dicom_docs_mcp.server import formatting
 from dicom_docs_mcp.server.context import ServerContext, canonical_part
 from dicom_docs_mcp.server.tools import read_annotations
+
+_KIND_OVERFETCH: Final = 3
+"""Factor the ``limit`` is multiplied by when ``kinds`` narrows the hits before the post-filter."""
+
+_HYBRID_LIMIT_MAX: Final = 25
+"""Hard ``limit`` of :func:`hybrid_search` (mirrors ``search.limit_max``): the overfetch cap."""
 
 
 def register(mcp: FastMCP, ctx: ServerContext) -> None:
@@ -56,20 +62,31 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             bool, Field(description="Keep generic chunks (no modality/IOD binding) as candidates.")
         ] = True,
         kinds: Annotated[
-            list[str] | None,
+            str | list[str] | None,
             Field(
                 description=(
                     'Keep only hits whose chunk kind is one of these (e.g. "narrative", '
-                    '"attribute_row"); null keeps every kind.'
+                    '"attribute_row"); a single kind is accepted as a one-item list, null keeps '
+                    "every kind."
                 )
             ),
         ] = None,
         limit: Annotated[
             int, Field(ge=1, le=25, description="Largest number of hits returned (1..25).")
-        ] = ctx.config.settings.search.limit_default,
+        ] = min(ctx.config.settings.search.limit_default, _HYBRID_LIMIT_MAX),
     ) -> CallToolResult:
-        """Search the documentation with hybrid retrieval: fused hits, codes and a tag match."""
+        """Search the documentation with hybrid retrieval: fused hits, codes and a tag match.
+
+        When ``kinds`` narrows the hits, the search over-fetches ``limit × 3`` hits (capped at
+        the hard limit of :func:`hybrid_search`, 25) so the kind post-filter still has candidates
+        to keep; a kind-narrow query can therefore still return fewer than ``limit`` hits when
+        the candidate pool holds no more matching chunks.
+        """
+        kinds_list: list[str] | None = None
+        if kinds is not None:
+            kinds_list = [kinds] if isinstance(kinds, str) else list(kinds)
         handle = ctx.acquire()
+        key = handle.key
         try:
             settings = ctx.config.settings
             candidates = resolve_filters(
@@ -79,25 +96,29 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
                 iod,
                 include_generic,
             )
+            fetch_limit = limit
+            if kinds_list:
+                fetch_limit = min(limit * _KIND_OVERFETCH, _HYBRID_LIMIT_MAX)
             result = hybrid_search(
                 handle.reader,
                 handle.matrix,
                 ctx.provider,
                 query,
                 candidates,
-                limit,
+                fetch_limit,
                 html_base_url=settings.source.html_base_url,
                 rrf_k=settings.search.rrf_k,
                 max_per_section=settings.search.max_per_section,
             )
         finally:
             handle.close()
-        if kinds:
-            allowed = set(kinds)
-            result.hits = [hit for hit in result.hits if hit.kind in allowed]
-            for rank, hit in enumerate(result.hits, start=1):
+        if kinds_list:
+            allowed = set(kinds_list)
+            kept = [hit for hit in result.hits if hit.kind in allowed][:limit]
+            for rank, hit in enumerate(kept, start=1):
                 hit.rank = rank
-        result = ctx.fill(result, handle.key)
+            result.hits = kept
+        result = ctx.fill(result, key)
         return CallToolResult(
             content=[TextContent(type="text", text=formatting.render_search(result))],
             structured_content=result.model_dump(mode="json"),

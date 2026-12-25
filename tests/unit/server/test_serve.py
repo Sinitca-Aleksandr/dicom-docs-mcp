@@ -2,12 +2,15 @@
 
 ``FastMCP.run`` is monkeypatched so the command is exercised without binding a socket: the tests
 assert that ``serve`` forwards the transport, host, port and path to ``mcp.run`` and that the
-listener options fall back on the ``[server]`` settings. The logging setup is stubbed out so no
-rotating log file is opened under ``tmp_path``.
+listener options fall back on the ``[server]`` settings. One test binds the recorded kwargs
+against the signatures of the locked FastMCP run methods, so a kwarg the library does not accept
+fails the test instead of the server. The logging setup is stubbed out so no rotating log file is
+opened under ``tmp_path``.
 """
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 from typing import Any, Final
 
@@ -132,3 +135,21 @@ def test_serve_invalid_transport_is_a_usage_error(
     result = _serve(runner, config_path, "--transport", "carrier-pigeon")
     assert result.exit_code == 2
     assert recorded_run == []
+
+
+def test_serve_kwargs_are_accepted_by_the_locked_fastmcp(
+    runner: CliRunner, tmp_path: Path, recorded_run: list[dict[str, Any]]
+) -> None:
+    """Every kwarg ``serve`` passes is a parameter of the locked FastMCP run methods (It14)."""
+    config_path = _write_config(tmp_path)
+    http = _serve(runner, config_path, "--transport", "http", "--port", "9001")
+    assert http.exit_code == 0, http.stderr
+    stdio = _serve(runner, config_path, "--transport", "stdio")
+    assert stdio.exit_code == 0, stdio.stderr
+    http_kwargs, stdio_kwargs = recorded_run
+    try:
+        # ``run`` forwards transport_kwargs to run_http_async, which declares host/port/path.
+        inspect.signature(FastMCP.run_http_async).bind(None, **http_kwargs)
+        inspect.signature(FastMCP.run_async).bind(None, **stdio_kwargs)
+    except TypeError as exc:
+        pytest.fail(f"serve passes kwargs the locked FastMCP does not accept: {exc}")

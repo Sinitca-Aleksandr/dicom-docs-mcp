@@ -642,10 +642,12 @@ def test_status_warns_on_a_corrupt_pointer(
     with caplog.at_level(logging.WARNING):
         result = _invoke(runner, config_path, "status")
     assert result.exit_code == 0, result.stderr
-    cli_messages = [
-        record.getMessage() for record in caplog.records if record.name == "dicom_docs_mcp.cli"
+    status_messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "dicom_docs_mcp.server.status"
     ]
-    assert any("could not parse" in message for message in cli_messages), cli_messages
+    assert any("could not parse" in message for message in status_messages), status_messages
 
 
 # --- check-update -------------------------------------------------------------------------------

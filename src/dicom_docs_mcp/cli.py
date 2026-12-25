@@ -31,33 +31,20 @@ from dicom_docs_mcp.embedding.base import EmbeddingError, EmbeddingProvider
 from dicom_docs_mcp.embedding.factory import create_provider
 from dicom_docs_mcp.index import lookups
 from dicom_docs_mcp.index.errors import IndexCorruptError, IndexNotReadyError
-from dicom_docs_mcp.index.jobs import (
-    JOB_STATE_KEY,
-    Job,
-    JobBusyError,
-    JobRunner,
-    JobState,
-    ProgressFn,
-    load_job_state,
-)
-from dicom_docs_mcp.index.manager import BuildReason, IndexHandle, IndexManager
+from dicom_docs_mcp.index.jobs import JOB_STATE_KEY, Job, JobBusyError, JobRunner, ProgressFn
+from dicom_docs_mcp.index.manager import BuildReason, IndexManager
 from dicom_docs_mcp.index.pipeline import BuildError, BuildResult
-from dicom_docs_mcp.index.schema import READY_FILE_NAME
 from dicom_docs_mcp.index.search import hybrid_search, resolve_filters
 from dicom_docs_mcp.models import (
     SearchResult,
     SectionRead,
-    StatusEmbedding,
-    StatusIndex,
-    StatusJob,
-    StatusPart,
     StatusResult,
-    StatusStorage,
     TagLookupResults,
     UidLookupResults,
 )
 from dicom_docs_mcp.server.app import create_app, setup_server_logging
 from dicom_docs_mcp.server.context import ServerContext
+from dicom_docs_mcp.server.status import build_status
 from dicom_docs_mcp.source.check import check_remote_edition, load_state, save_state
 
 logger: Final = logging.getLogger("dicom_docs_mcp.cli")
@@ -151,34 +138,6 @@ def _report_build(result: BuildResult) -> None:
         f"Built index {result.key} (edition {result.edition}, {result.chunks} chunks, "
         f"{result.duration_seconds:.1f} s)."
     )
-
-
-def _read_json(path: Path) -> object:
-    """Return the JSON document at ``path``, or ``None`` when it is absent or unreadable.
-
-    An absent file is silent; a present file that cannot be read or parsed is warned about so a
-    corrupt ``CURRENT.json`` or ``READY`` is not mistaken for a missing one (§7.4: never swallow).
-    """
-    if not path.is_file():
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        logger.warning("could not read %s: %s", path, exc)
-        return None
-    except ValueError as exc:
-        logger.warning("could not parse the JSON at %s: %s", path, exc)
-        return None
-
-
-def _pointer_key(config: LoadedConfig) -> str | None:
-    """Return the index key of ``CURRENT.json``, or ``None`` when it is absent or unreadable."""
-    data = _read_json(config.current_pointer)
-    if isinstance(data, dict):
-        key = data.get("key")
-        if isinstance(key, str) and key:
-            return key
-    return None
 
 
 # --- the commands -------------------------------------------------------------------------------
@@ -321,7 +280,7 @@ def status(
         config = _load(ctx)
         manager = _make_manager(config)
         try:
-            result = _status_result(config, manager)
+            result = build_status(ServerContext(config, manager))
         finally:
             manager.close()
     if as_json:
@@ -343,7 +302,7 @@ def check_update(
         manager = _make_manager(config)
         try:
             check = check_remote_edition(config, load_state(config.state_path), datetime.now(UTC))
-            result = _status_result(config, manager)
+            result = build_status(ServerContext(config, manager))
         finally:
             manager.close()
     if check.error is not None:
@@ -378,9 +337,9 @@ def serve(
         typer.Option("--path", help='Mount path of the http transport, e.g. "/mcp".'),
     ] = None,
 ) -> None:
-    """Run the MCP server with the read tools of plan §5.11 (§5.12).
+    r"""Run the MCP server with the read tools of plan §5.11 (§5.12).
 
-    ``--transport``, ``--host``, ``--port`` and ``--path`` override the ``[server]`` settings. In
+    ``--transport``, ``--host``, ``--port`` and ``--path`` override the ``\[server]`` settings. In
     stdio mode stdout is the MCP protocol channel, so logs go to stderr plus a rotating file under
     the cache directory (§5.12).
     """
@@ -410,122 +369,6 @@ def serve(
 
 
 # --- status helpers ------------------------------------------------------------------------------
-
-
-def _status_result(config: LoadedConfig, manager: IndexManager) -> StatusResult:
-    """Build the §5.11 status model without touching the embedding provider."""
-    state = load_state(config.state_path)
-    job_state = load_job_state(config.state_path)
-    handle = manager.active()
-    key = _pointer_key(config)
-    remote = state.get("edition")
-    remote = remote if isinstance(remote, str) and remote else None
-    checked_at = state.get("checked_at")
-    checked_at = checked_at if isinstance(checked_at, str) else None
-    edition = key.split("-", 1)[0] if key else None
-    if job_state is not None and job_state.finished_at is None:
-        index = StatusIndex(status="building", key=key)
-    elif handle is not None:
-        index = _ready_index(config, handle)
-    elif key is not None:
-        index = StatusIndex(status="error", key=key)
-    else:
-        index = StatusIndex(status="missing")
-    return StatusResult(
-        edition=edition,
-        # §5.11 is ambiguous when a remote edition is known but no local index exists
-        # (``edition is None``): this reports ``update_available=False`` because there is no
-        # installed edition to update. It15's ``get_status`` owns the semantics and should
-        # decide; the behaviour is intentionally left unchanged here.
-        update_available=remote is not None and edition is not None and remote != edition,
-        index=index,
-        job=_status_job(job_state),
-        storage=StatusStorage(
-            xml_dir=str(config.xml_dir),
-            cache_dir=str(config.cache_dir),
-            config_path=str(config.config_path) if config.config_path is not None else None,
-        ),
-        last_edition_check_at=checked_at,
-        remote_edition=remote,
-        unmapped_iods=_unmapped_iods(handle),
-    )
-
-
-def _ready_index(config: LoadedConfig, handle: IndexHandle) -> StatusIndex:
-    """Return the ready status of the leased index: its parts, chunk count and embedding."""
-    reader = handle.reader
-    ready = _read_json(config.index_dir / handle.key / READY_FILE_NAME)
-    built_at = ready.get("built_at") if isinstance(ready, dict) else None
-    built_at = built_at if isinstance(built_at, str) else None
-    conn = reader.connection()
-    counts = {
-        str(row[0]): int(row[1])
-        for row in conn.execute("SELECT part, COUNT(*) FROM chunks GROUP BY part")
-    }
-    parts = [
-        StatusPart(
-            part=str(row[0]),
-            title=str(row[1]) if row[1] else "",
-            status=str(row[2]) if row[2] else "",
-            chunk_count=counts.get(str(row[0]), 0),
-            warning_count=_warning_count(row[3]),
-        )
-        for row in conn.execute(
-            "SELECT part, title, status, warnings_json FROM parts ORDER BY part"
-        )
-    ]
-    meta = handle.meta
-    provider = meta.get("embedding_provider")
-    model = meta.get("embedding_model")
-    dim = meta.get("embedding_dim")
-    embedding: StatusEmbedding | None = None
-    if provider and model and dim is not None and dim.isdigit():
-        embedding = StatusEmbedding(provider=provider, model=model, dim=int(dim))
-    return StatusIndex(
-        status="ready",
-        key=handle.key,
-        built_at=built_at,
-        chunk_count=reader.chunk_count,
-        parts=parts,
-        embedding=embedding,
-    )
-
-
-def _status_job(state: JobState | None) -> StatusJob | None:
-    """Return the §5.11 job model of a persisted job state, ``None`` when there is none."""
-    if state is None:
-        return None
-    return StatusJob(
-        stage=state.stage,
-        done=state.done,
-        total=state.total,
-        message=state.message,
-        started_at=state.started_at or None,
-        error=state.error,
-    )
-
-
-def _unmapped_iods(handle: IndexHandle | None) -> list[str]:
-    """Return the IOD names the modality mapping does not cover (§5.9), ``[]`` without an index."""
-    if handle is None:
-        return []
-    return [
-        str(row[0])
-        for row in handle.reader.connection().execute(
-            "SELECT name FROM iods WHERE mapped = 0 ORDER BY name"
-        )
-    ]
-
-
-def _warning_count(raw: object) -> int:
-    """Return the number of build warnings of a ``parts`` row, 0 when absent or corrupt."""
-    if not raw:
-        return 0
-    try:
-        data: object = json.loads(str(raw))
-    except ValueError:
-        return 0
-    return len(data) if isinstance(data, list) else 0
 
 
 def _print_status(result: StatusResult) -> None:

@@ -67,11 +67,14 @@ def setup_server_logging(log_dir: Path) -> None:
     """Route the ``dicom_docs_mcp`` logs to stderr and a rotating file under ``log_dir`` (§5.12).
 
     Idempotent: a stderr stream handler and a rotating file handler for ``log_dir`` are added once.
-    Nothing is added that writes to stdout, which is the MCP channel in stdio mode.
+    Nothing is added that writes to stdout, which is the MCP channel in stdio mode. Propagation to
+    the root logger is stopped so the root handlers (e.g. the CLI ``RichHandler``) do not log every
+    record a second time.
     """
     log_dir.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("dicom_docs_mcp")
     logger.setLevel(logging.INFO)
+    logger.propagate = False
     formatter = logging.Formatter(_LOG_FORMAT)
     has_stream = any(
         isinstance(handler, logging.StreamHandler)

@@ -41,7 +41,11 @@ from dicom_docs_mcp.server.app import create_app
 from dicom_docs_mcp.server.context import ServerContext
 
 PART: Final = "PS3.03"
-"""The single part of the server test corpus."""
+"""The main part of the server test corpus."""
+
+SECOND_PART: Final = "PS3.05"
+"""A second part of the corpus: one usage of the shared tag lives there, so the ``part``
+filter of §5.11 has an observable effect (plan It14)."""
 
 EDITION: Final = "2026z"
 """Edition code of the corpus."""
@@ -57,6 +61,9 @@ KEY: Final = "2026z-aaaaaaaa"
 
 TAG_INT: Final = 0x00100010
 """The invented data element tag ``(0010,0010)`` used across the corpus."""
+
+PAGE_TEXT: Final = "".join(chr(65 + i % 26) for i in range(500))
+"""Position-varying prose of the ``sect_page`` section: every page differs from the first."""
 
 
 def _isolated_env(base: Path) -> dict[str, str]:
@@ -119,6 +126,11 @@ def _build_corpus(directory: Path) -> None:
     writer.insert_part(
         PartRecord(part=PART, edition=EDITION, title="Content Mapping Resource", xml_id="book3")
     )
+    writer.insert_part(
+        PartRecord(
+            part=SECOND_PART, edition=EDITION, title="Invented Second Part", xml_id="book_second"
+        )
+    )
     _section(writer, "sect_root")
     _section(writer, "sect_registry", parent="sect_root")
     _section(writer, "sect_module", parent="sect_root", role="module")
@@ -128,7 +140,8 @@ def _build_corpus(directory: Path) -> None:
     _section(writer, "sect_cid", parent="sect_root", role="context_group")
     _section(writer, "sect_uid", parent="sect_root")
     _section(writer, "sect_sop", parent="sect_root")
-    _section(writer, "sect_page", parent="sect_root", text_md="P" * 500)
+    _section(writer, "sect_attr", parent="sect_root")
+    _section(writer, "sect_page", parent="sect_root", text_md=PAGE_TEXT)
     writer.insert_data_element(
         DataElementRecord(
             tag_int=TAG_INT,
@@ -174,6 +187,21 @@ def _build_corpus(directory: Path) -> None:
             name="Patient's Name",
             type_code="1",
             description_md="An invented description of the name in the macro.",
+        )
+    )
+    writer.insert_usage(
+        UsageRecord(
+            part=SECOND_PART,
+            section_id="sect_registry",
+            anchor_id="a_use3",
+            table_id="table_second",
+            row_ord=0,
+            owner_kind="module",
+            owner_name="Second Pixel Module",
+            tag_int=TAG_INT,
+            name="Patient's Name",
+            type_code="1",
+            description_md="An invented description of the name in the second part.",
         )
     )
     ct = writer.insert_iod(IodRecord(part=PART, name="CT Image", title="CT", section_id="sect_ct"))
@@ -255,18 +283,29 @@ def _build_corpus(directory: Path) -> None:
             markdown="| A | B |\n| --- | --- |\n| 1 | 2 |",
         )
     )
-    specs: tuple[tuple[str, str, tuple[int, ...]], ...] = (
-        ("sect_registry", "registry prose about the patient name (0010,0010)", (TAG_INT,)),
-        ("sect_ct", "CT image pixel data description", ()),
-        ("sect_module", "module attributes prose about pixel spacing", ()),
-        ("sect_page", "P" * 600, ()),
+    specs: tuple[tuple[str, ChunkKind, str, tuple[int, ...]], ...] = (
+        (
+            "sect_registry",
+            ChunkKind.NARRATIVE,
+            "registry prose about the patient name (0010,0010)",
+            (TAG_INT,),
+        ),
+        ("sect_ct", ChunkKind.NARRATIVE, "CT image pixel data description", ()),
+        ("sect_module", ChunkKind.NARRATIVE, "module attributes prose about pixel spacing", ()),
+        (
+            "sect_attr",
+            ChunkKind.ATTRIBUTE_ROW,
+            "attribute row: the pixel spacing of the image in millimetres",
+            (),
+        ),
+        ("sect_page", ChunkKind.NARRATIVE, "P" * 600, ()),
     )
     chunks = [
         ChunkRecord(
             part=PART,
             section_id=section_id,
             anchor_id=f"anchor_{section_id}_{ord_}",
-            kind=ChunkKind.NARRATIVE,
+            kind=kind,
             ord=ord_,
             context_hdr="PS3.3",
             text=text,
@@ -276,7 +315,7 @@ def _build_corpus(directory: Path) -> None:
             is_generic=False,
             tags=tags,
         )
-        for ord_, (section_id, text, tags) in enumerate(specs)
+        for ord_, (section_id, kind, text, tags) in enumerate(specs)
     ]
     writer.insert_chunks(chunks, provider.embed([chunk.text for chunk in chunks]))
     compute_scopes(writer)
@@ -291,6 +330,12 @@ def _write_pointer(config: LoadedConfig) -> None:
     (config.index_dir / "CURRENT.json").write_text(
         json.dumps({"key": KEY, "schema_version": 1}), encoding="utf-8"
     )
+
+
+@pytest.fixture
+def page_text() -> str:
+    """Return the position-varying prose of the corpus ``sect_page`` section."""
+    return PAGE_TEXT
 
 
 @pytest.fixture

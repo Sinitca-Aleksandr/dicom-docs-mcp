@@ -53,6 +53,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
     ) -> CallToolResult:
         """List the parts, modalities, IODs, modules, macros, context groups or UID types."""
         handle = ctx.acquire()
+        key = handle.key
         try:
             result = lookups.list_catalog(
                 handle.reader,
@@ -64,7 +65,7 @@ def register(mcp: FastMCP, ctx: ServerContext) -> None:
             )
         finally:
             handle.close()
-        result = ctx.fill(result, handle.key)
+        result = ctx.fill(result, key)
         return CallToolResult(
             content=[TextContent(type="text", text=formatting.render_catalog(result))],
             structured_content=result.model_dump(mode="json"),

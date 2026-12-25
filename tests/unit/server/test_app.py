@@ -38,10 +38,11 @@ def test_build_instructions_unknown_edition() -> None:
 
 @contextmanager
 def _clean_logger() -> Iterator[logging.Logger]:
-    """Yield the ``dicom_docs_mcp`` logger and restore its handlers and level afterwards."""
+    """Yield the ``dicom_docs_mcp`` logger and restore its handlers, level and propagation."""
     logger = logging.getLogger("dicom_docs_mcp")
     handlers = list(logger.handlers)
     level = logger.level
+    propagate = logger.propagate
     try:
         yield logger
     finally:
@@ -51,6 +52,7 @@ def _clean_logger() -> Iterator[logging.Logger]:
                 handler.close()
         logger.handlers = handlers
         logger.setLevel(level)
+        logger.propagate = propagate
 
 
 def test_setup_server_logging_adds_stderr_and_rotating_file(tmp_path: Path) -> None:
@@ -58,6 +60,7 @@ def test_setup_server_logging_adds_stderr_and_rotating_file(tmp_path: Path) -> N
     log_dir = tmp_path / "logs"
     with _clean_logger() as logger:
         setup_server_logging(log_dir)
+        assert logger.propagate is False, "records must not reach the root handlers again"
         stream_handlers = [
             handler
             for handler in logger.handlers

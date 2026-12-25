@@ -30,6 +30,7 @@ from dicom_docs_mcp.models import (
 )
 from dicom_docs_mcp.server.app import create_app
 from dicom_docs_mcp.server.context import ServerContext
+from dicom_docs_mcp.server.status import build_status
 
 
 @pytest.fixture
@@ -66,6 +67,7 @@ async def test_tools_list_has_six_read_tools(client: Client) -> None:
         annotations = tool.annotations
         assert annotations is not None, tool.name
         assert annotations.read_only_hint is True, tool.name
+        assert annotations.destructive_hint is False, tool.name
         assert annotations.idempotent_hint is True, tool.name
         assert annotations.open_world_hint is False, tool.name
         assert tool.title, tool.name
@@ -122,17 +124,39 @@ async def test_lookup_tag_accepts_a_single_value(client: Client) -> None:
 
 
 async def test_lookup_tag_part_notation_normalized(client: Client) -> None:
-    """The ``part`` filter accepts ``PS3-3`` and ``3`` and normalises to ``PS3.03``."""
-    for notation in ("PS3-3", "3", "PS3.03"):
+    """The ``part`` filter accepts every §5.1 notation and normalises to the canonical ``PS3.03``.
+
+    The corpus holds one usage of ``(0010,0010)`` in ``PS3.05`` as well: a notation that did not
+    normalise to the canonical ``PS3.03`` would filter every usage out, so ``usage_total`` and
+    the usage parts prove the filter really applied.
+    """
+    expected: dict[str, Any] | None = None
+    for notation in ("PS3-3", "3", "PS3.03", "ps3.3", "PS03", "part03"):
         result = await _call(client, "lookup_tag", {"tags": ["(0010,0010)"], "part": notation})
         assert result.structured_content is not None
-        assert result.structured_content["results"][0]["parsed"]["tag_str"] == "(0010,0010)"
+        entry = result.structured_content["results"][0]
+        assert entry["parsed"]["tag_str"] == "(0010,0010)"
+        assert entry["usage_total"] == 2, f"the {notation!r} filter dropped the PS3.03 usages"
+        assert {usage["part"] for usage in entry["usages"]} == {"PS3.03"}
+        if expected is None:
+            expected = result.structured_content
+        else:
+            assert result.structured_content == expected, f"{notation!r} differs from PS3-3"
+    unfiltered = await _call(client, "lookup_tag", {"tags": ["(0010,0010)"]})
+    assert unfiltered.structured_content is not None
+    assert unfiltered.structured_content["results"][0]["usage_total"] == 3
 
 
 async def test_lookup_tag_max_usages_cap(client: Client) -> None:
     """``max_usages`` above 100 is rejected by the §5.11 cap."""
     with pytest.raises(ToolError):
         await _call(client, "lookup_tag", {"tags": ["(0010,0010)"], "max_usages": 101})
+
+
+async def test_lookup_tag_rejects_more_than_fifty_tags(client: Client) -> None:
+    """More than 50 tag inputs are rejected by the §5.11 1..50 cap."""
+    with pytest.raises(ToolError, match="1..50"):
+        await _call(client, "lookup_tag", {"tags": ["(0010,0010)"] * 51})
 
 
 # --- lookup_uid ----------------------------------------------------------------------------------
@@ -203,11 +227,27 @@ async def test_search_docs_modality_filter(client: Client) -> None:
 
 
 async def test_search_docs_kinds_filter(client: Client) -> None:
-    """The ``kinds`` filter keeps only hits of the requested chunk kind."""
-    result = await _call(client, "search_docs", {"query": "pixel", "kinds": ["narrative"]})
-    assert result.structured_content is not None
-    for hit in result.structured_content["hits"]:
+    """The ``kinds`` filter keeps only hits of the requested chunk kind (§5.11)."""
+    unfiltered = await _call(client, "search_docs", {"query": "pixel"})
+    assert unfiltered.structured_content is not None
+    kinds = {hit["kind"] for hit in unfiltered.structured_content["hits"]}
+    assert "attribute_row" in kinds, "the corpus must hold a non-narrative hit to filter"
+    narrowed = await _call(client, "search_docs", {"query": "pixel", "kinds": ["narrative"]})
+    assert narrowed.structured_content is not None
+    hits = narrowed.structured_content["hits"]
+    assert hits, "the narrative filter must keep the narrative hits"
+    for hit in hits:
         assert hit["kind"] == "narrative"
+    assert len(hits) < len(unfiltered.structured_content["hits"])
+
+
+async def test_search_docs_kinds_accepts_a_single_string(client: Client) -> None:
+    """A single-string ``kinds`` works as a one-item list (§5.11 common list rule)."""
+    result = await _call(client, "search_docs", {"query": "pixel", "kinds": "attribute_row"})
+    assert result.structured_content is not None
+    hits = result.structured_content["hits"]
+    assert hits, "the attribute-row chunk must match the query"
+    assert {hit["kind"] for hit in hits} == {"attribute_row"}
 
 
 async def test_search_docs_query_cap(client: Client) -> None:
@@ -248,22 +288,33 @@ async def test_read_section_part_notation_normalized(client: Client) -> None:
     assert result.structured_content["part"] == "PS3.03"
 
 
-async def test_read_section_paging(client: Client) -> None:
-    """``offset`` and ``max_chars`` page the section text and report ``next_offset``."""
+async def test_read_section_paging(client: Client, page_text: str) -> None:
+    """``offset`` and ``max_chars`` page the section text without gaps or overlaps."""
     first = await _call(
         client, "read_section", {"part": "PS3.03", "section": "sect_page", "max_chars": 100}
     )
     assert first.structured_content is not None
     assert first.structured_content["char_count"] == 500
     assert first.structured_content["next_offset"] == 100
-    assert len(first.structured_content["text_md"]) == 100
-    second = await _call(
-        client,
-        "read_section",
-        {"part": "PS3.03", "section": "sect_page", "offset": 100, "max_chars": 100},
-    )
-    assert second.structured_content is not None
-    assert second.structured_content["text_md"] == first.structured_content["text_md"] == "P" * 100
+    collected: str = first.structured_content["text_md"]
+    assert collected == page_text[:100]
+    offset: int | None = first.structured_content["next_offset"]
+    pages = 1
+    while offset is not None:
+        assert pages <= 6, "the paging does not terminate"
+        page = await _call(
+            client,
+            "read_section",
+            {"part": "PS3.03", "section": "sect_page", "offset": offset, "max_chars": 100},
+        )
+        assert page.structured_content is not None
+        text: str = page.structured_content["text_md"]
+        assert text, "a page is empty"
+        assert text != collected[:100], "the second page must differ from the first"
+        collected += text
+        offset = page.structured_content["next_offset"]
+        pages += 1
+    assert collected == page_text, "the pages must cover the section without gaps or overlaps"
 
 
 async def test_read_section_tables(client: Client) -> None:
@@ -300,7 +351,7 @@ async def test_list_catalog_kinds_and_query(client: Client) -> None:
     """Each catalog kind lists its entries and ``query`` filters by substring."""
     parts = await _call(client, "list_catalog", {"kind": "parts"})
     assert parts.structured_content is not None
-    assert parts.structured_content["total"] == 1
+    assert parts.structured_content["total"] == 2
     iod_query = await _call(client, "list_catalog", {"kind": "iods", "query": "ct"})
     assert iod_query.structured_content is not None
     assert iod_query.structured_content["total"] == 1
@@ -323,6 +374,14 @@ async def test_get_status_matches_the_model(client: Client) -> None:
     assert model.index.status == "ready"
     assert model.edition == "2026z"
     assert model.index.chunk_count >= 1
+
+
+async def test_get_status_uses_the_shared_builder(client: Client, ctx: ServerContext) -> None:
+    """``get_status`` returns exactly the shared builder output the CLI ``status`` uses."""
+    expected = build_status(ctx)
+    result = await _call(client, "get_status", {})
+    assert result.structured_content is not None
+    assert StatusResult.model_validate(result.structured_content) == expected
 
 
 # --- not-ready ----------------------------------------------------------------------------------
