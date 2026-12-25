@@ -56,6 +56,8 @@ from dicom_docs_mcp.models import (
     TagLookupResults,
     UidLookupResults,
 )
+from dicom_docs_mcp.server.app import create_app, setup_server_logging
+from dicom_docs_mcp.server.context import ServerContext
 from dicom_docs_mcp.source.check import check_remote_edition, load_state, save_state
 
 logger: Final = logging.getLogger("dicom_docs_mcp.cli")
@@ -355,6 +357,56 @@ def check_update(
         )
     else:
         typer.echo(f"The remote edition is {result.remote_edition or 'unknown'}.")
+
+
+@app.command("serve")
+def serve(
+    ctx: typer.Context,
+    transport: Annotated[
+        str | None,
+        typer.Option("--transport", help='MCP transport: "stdio" (default) or "http".'),
+    ] = None,
+    host: Annotated[
+        str | None, typer.Option("--host", help="Bind address of the http transport.")
+    ] = None,
+    port: Annotated[
+        int | None,
+        typer.Option("--port", min=1, max=65535, help="TCP port of the http transport."),
+    ] = None,
+    path: Annotated[
+        str | None,
+        typer.Option("--path", help='Mount path of the http transport, e.g. "/mcp".'),
+    ] = None,
+) -> None:
+    """Run the MCP server with the read tools of plan §5.11 (§5.12).
+
+    ``--transport``, ``--host``, ``--port`` and ``--path`` override the ``[server]`` settings. In
+    stdio mode stdout is the MCP protocol channel, so logs go to stderr plus a rotating file under
+    the cache directory (§5.12).
+    """
+    with _exit_codes():
+        config = _load(ctx)
+        server_settings = config.settings.server
+        chosen = transport or server_settings.transport
+        if chosen not in ("stdio", "http"):
+            _fail(f'transport must be "stdio" or "http", got {transport!r}', _USAGE_EXIT)
+        manager = _make_manager(config)
+        try:
+            context = ServerContext(config, manager)
+            mcp_server = create_app(context)
+            setup_server_logging(config.log_dir)
+            if chosen == "http":
+                mcp_server.run(
+                    transport="http",
+                    host=host or server_settings.host,
+                    port=port or server_settings.port,
+                    path=path or server_settings.path,
+                    show_banner=False,
+                )
+            else:
+                mcp_server.run(transport="stdio", show_banner=False)
+        finally:
+            manager.close()
 
 
 # --- status helpers ------------------------------------------------------------------------------
