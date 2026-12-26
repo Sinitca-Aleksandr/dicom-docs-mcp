@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<book xmlns="http://docbook.org/ns/docbook" label="PS3.99" version="5.0" xml:id="PS3.99">
+  <title>PS3.99</title>
+  <subtitle>DICOM PS3.99 2026z - Synthetic Character Repertoires</subtitle>
+  <chapter label="6 " status="1" xml:id="chapter_6">
+    <title>Synthetic Character Repertoires</title>
+    <section label="C.1.1 " status="2" xml:id="sect_C.1.1">
+      <title>Specific Character Set</title>
+      <para xml:id="para_00000000-0000-4000-8000-000000000301">The keyword Specific​Character​Set
+        selects the character repertoire of an invented
+        data set.   It may be
+            repeated.</para>
+      <programlisting>  if (a == b) {
+      return   one;
+  }</programlisting>
+      <para xml:id="para_00000000-0000-4000-8000-000000000302">An invisible separator inside a literal: <literal>Table​ 3</literal>.</para>
+      <table frame="box" label="C.1-1 " rules="all" xml:id="table_C.1-1">
+        <caption>An invented table of repertoires</caption>
+        <tbody>
+          <tr>
+            <td><para>Specific​Character​Set</para></td>
+            <td><para>(0008,0005)</para></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </chapter>
+</book>

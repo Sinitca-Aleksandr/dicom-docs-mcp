@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<book xmlns="http://docbook.org/ns/docbook" label="PS3.99" version="5.0" xml:id="PS3.99">
+  <title>PS3.99</title>
+  <subtitle>DICOM PS3.99 2026z - Information Object Definitions</subtitle>
+  <chapter label="C" status="1" xml:id="chapter_C">
+    <title>Invented Module Definitions</title>
+    <para xml:id="para_00000000-0000-4000-8000-000000000001">An invented introduction to the modules of this synthetic part.</para>
+    <section label="C.7" status="2" xml:id="sect_C.7">
+      <title>Invented Functional Macros</title>
+      <para xml:id="para_00000000-0000-4000-8000-000000000002">See <xref linkend="sect_C.7.6.3" xrefstyle="select: label title"/> for a later section and <xref linkend="chapter_C" xrefstyle="select: labelnumber"/> for the chapter.</para>
+      <table frame="all" label="C.7-1" xml:id="table_C.7-1">
+        <caption>Invented Macro Usage</caption>
+        <thead>
+          <tr><th><para>IE</para></th><th><para>Module</para></th><th><para>Usage</para></th></tr>
+        </thead>
+        <tbody>
+          <tr><td><para>Invented Image</para></td><td><para>Invented Frame</para></td><td><para>M</para></td></tr>
+        </tbody>
+      </table>
+      <section label="C.7.6" status="3" xml:id="sect_C.7.6">
+        <title>Invented Image Modules</title>
+        <para xml:id="para_00000000-0000-4000-8000-000000000003">The <xref linkend="sect_C.7.6.2" xrefstyle="select: label quotedtitle"/> comes first.</para>
+        <informaltable frame="all">
+          <tbody>
+            <tr><td><para>Invented key</para></td><td><para>Invented value</para></td></tr>
+          </tbody>
+        </informaltable>
+        <section label="C.7.6.2" status="4" xml:id="sect_C.7.6.2">
+          <title>Image Plane Module</title>
+          <para xml:id="para_00000000-0000-4000-8000-000000000004">An invented introduction that cites <xref linkend="table_C.7-10" xrefstyle="select: label"/>.</para>
+          <table frame="box" label="C.7-10" rules="all" xml:id="table_C.7-10">
+            <caption>Image Plane Module Attributes</caption>
+            <thead>
+              <tr>
+                <th><para>Attribute Name</para></th>
+                <th><para>Tag</para></th>
+                <th><para>Type</para></th>
+                <th><para>Attribute Description</para></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><para>Invented Pixel Spacing</para></td>
+                <td><para>(0028,0030)</para></td>
+                <td><para>1</para></td>
+                <td><para>An invented description of the spacing.</para></td>
+              </tr>
+            </tbody>
+          </table>
+          <note xml:id="note_C.7.6.2-1">
+            <para>An invented note that carries a table.</para>
+            <table frame="all" label="C.7-11" xml:id="table_C.7-11">
+              <caption>Invented Note Table</caption>
+              <thead>
+                <tr><th><para>Invented Column</para></th><th><para>Invented Value</para></th></tr>
+              </thead>
+              <tbody>
+                <tr><td><para>alpha</para></td><td><para>beta</para></td></tr>
+              </tbody>
+            </table>
+          </note>
+          <table frame="all" label="C.7-12" xml:id="table_C.7-12">
+            <caption>Invented Outer Table</caption>
+            <thead>
+              <tr><th><para>Invented Outer Column</para></th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  <para>Outer cell text before the nested table.</para>
+                  <informaltable frame="all">
+                    <tbody>
+                      <tr><td><para>inner a</para></td><td><para>inner b</para></td></tr>
+                    </tbody>
+                  </informaltable>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <section label="C.7.6.2.1" status="5" xml:id="sect_C.7.6.2.1">
+            <title>Invented Pixel Spacing</title>
+            <para xml:id="para_00000000-0000-4000-8000-000000000005">An invented definition of the attribute.</para>
+            <variablelist spacing="compact">
+              <title>Enumerated Values:</title>
+              <varlistentry>
+                <term><literal>Y</literal></term>
+                <listitem><para>An invented value of the enumeration.</para></listitem>
+              </varlistentry>
+            </variablelist>
+          </section>
+          <section label="C.7.6.2.2" status="5" xml:id="sect_C.7.6.2.2">
+            <title>Invented Slice Thickness</title>
+            <para xml:id="para_00000000-0000-4000-8000-000000000006">Another invented definition.</para>
+          </section>
+        </section>
+        <section label="C.7.6.3" status="4" xml:id="sect_C.7.6.3">
+          <title>Invented Later Module</title>
+          <para xml:id="para_00000000-0000-4000-8000-000000000007">A later section that is cited before it appears.</para>
+        </section>
+      </section>
+    </section>
+  </chapter>
+</book>

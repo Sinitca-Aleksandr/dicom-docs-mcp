@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<book xmlns="http://docbook.org/ns/docbook" version="5.0">
+  <title>DICOM PS3 2026e</title>
+  <subtitle>Release Notes</subtitle>
+  <chapter>
+    <section>
+      <title>Invented Change Summary</title>
+      <para>An invented summary of the changes of this synthetic edition.</para>
+      <itemizedlist>
+        <listitem><para>An invented change to an invented module.</para></listitem>
+        <listitem><para>Another invented change.</para></listitem>
+      </itemizedlist>
+      <section>
+        <title>Invented Detail</title>
+        <para>An invented detail of the first change.</para>
+      </section>
+    </section>
+    <section>
+      <title>Invented Corrections</title>
+      <para>An invented correction that supersedes an earlier statement.</para>
+    </section>
+  </chapter>
+</book>

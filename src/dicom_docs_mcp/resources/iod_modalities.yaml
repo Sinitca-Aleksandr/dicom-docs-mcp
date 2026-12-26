@@ -1,0 +1,221 @@
+# Curated IOD name -> Modality (0008,0060) code mapping (plan §5.9; iterations It12, It16).
+#
+# Format: one mapping per line, `IOD Name: [CODE, CODE]`; an empty list marks a
+# modality-agnostic IOD. Comments start with '#'. Only IOD names and modality code
+# values appear here — never any standard text (the data rule of AGENTS.md). The code
+# values are the Modality code set of domain/modalities.py (the 2026e CID 33 closure).
+# IOD names are the PS3.3 "… IOD Modules" captions without their suffix. IODs that are
+# missing from this file are treated as generic (mapped = 0) and reported by get_status.
+# It16 completed the mapping against the real 2026e index: all 176 IODs of the index
+# are keys here. The film/print/UPS/storage keys of the last group are service IODs
+# outside the PS3.3 Annex A IOD table (absent from the 2026e index); kept for
+# completeness. Trailing comments name the PS3.3 section (or the reason) per entry.
+#
+# --- Computed Tomography -------------------------------------------------------------------
+CT Image: [CT]
+Enhanced CT Image: [CT]
+Legacy Converted Enhanced CT Image: [CT]
+# --- Magnetic Resonance --------------------------------------------------------------------
+MR Image: [MR]
+Enhanced MR Image: [MR]
+Enhanced MR Color Image: [MR]
+Legacy Converted Enhanced MR Image: [MR]
+MR Spectroscopy: [MR]  # PS3.03 A.36.3; spectroscopic data of an MR device.
+# --- Ultrasound ----------------------------------------------------------------------------
+Ultrasound Image: [US]
+Ultrasound Multi-frame Image: [US]
+Enhanced US Volume: [US]
+# --- Segmentation ---------------------------------------------------------------------------
+Segmentation: [SEG]
+Surface Segmentation: [SEG]
+Height Map Segmentation: [SEG]
+# --- Radiography ----------------------------------------------------------------------------
+Computed Radiography Image: [CR]
+Digital X-Ray Image: [DX]
+Digital Mammography X-Ray Image: [MG]
+Breast Projection X-Ray Image: [MG]
+Breast Tomosynthesis Image: [MG]  # PS3.03 A.55.3; reconstructed tomosynthesis X-Ray volumes.
+Digital Intra-Oral X-Ray Image: [IO]
+X-Ray Angiographic Image: [XA]
+Enhanced XA Image: [XA]
+X-Ray Radiofluoroscopic Image: [RF]
+Enhanced XRF Image: [RF]
+X-Ray 3D Angiographic Image: [XA]  # PS3.03 A.53.3; Modality constraint XA.
+X-Ray 3D Craniofacial Image: [DX]  # PS3.03 A.54.3; Modality constraint DX.
+# --- Nuclear medicine ------------------------------------------------------------------------
+Nuclear Medicine Image: [NM]
+Positron Emission Tomography Image: [PT]
+Enhanced PET Image: [PT]
+Legacy Converted Enhanced PET Image: [PT]
+# --- Microscopy, dermatology, ophthalmic photography ----------------------------------------
+Confocal Microscopy Image: [CFM]
+Confocal Microscopy Tiled Pyramidal Image: [CFM]
+Dermoscopic Photography Image: [DMS]
+Ophthalmic Photography 8 Bit Image: [OP]
+Ophthalmic Photography 16 Bit Image: [OP]
+Wide Field Ophthalmic Photography Stereographic Projection Image: [OP]
+Wide Field Ophthalmic Photography 3D Coordinates Image: [OP]
+Ophthalmic Tomography Image: [OPT]
+Ophthalmic Optical Coherence Tomography B-scan Volume Analysis: [OPTBSV]
+Ophthalmic Optical Coherence Tomography En Face Image: [OPTENF]
+Intravascular Optical Coherence Tomography Image: [IVOCT]
+Ophthalmic Axial Measurements: [OAM]
+Ophthalmic Visual Field Static Perimetry Measurements: [OPV]
+Corneal Topography Map: []  # PS3.03 A.73.3; map IOD, no fixed modality in PS3.3.
+Ophthalmic Thickness Map: []  # PS3.03 A.67.3; map IOD, no fixed modality in PS3.3.
+Visual Acuity Measurements: [VA]
+Keratometry Measurements: [KER]
+Lensometry Measurements: [LEN]
+Autorefraction Measurements: [AR]
+Subjective Refraction Measurements: [SRF]
+Intraocular Lens Calculations: [IOL]
+Stereometric Relationship: [SMR]
+Photoacoustic Image: [PA]
+# --- Endoscopy and microscopy video -----------------------------------------------------------
+Video Endoscopic Image: [ES]
+Real-Time Video Endoscopic Image: [ES]
+VL Endoscopic Image: [ES]  # PS3.03 A.32.1.3; Modality constraint ES.
+Video Microscopic Image: [GM]
+VL Microscopic Image: [GM]  # PS3.03 A.32.2.3; Modality constraint GM.
+VL Slide-Coordinates Microscopic Image: [SM]
+VL Whole Slide Microscopy Image: [SM]
+VL Photographic Image: [XC]  # PS3.03 A.32.4.3; Modality constraint XC.
+Video Photographic Image: [XC]  # PS3.03 A.32.7.3; Modality constraint XC.
+Real-Time Video Photographic Image: [XC]  # PS3.03 A.32.10.3; Modality constraint XC.
+# --- Waveforms ---------------------------------------------------------------------------------
+12-Lead ECG: [ECG]
+Ambulatory ECG: [ECG]
+General ECG: [ECG]
+General 32-bit ECG: [ECG]
+Routine Scalp Electroencephalogram: [EEG]
+Sleep Electroencephalogram: [EEG]
+Electromyogram: [EMG]
+Electrooculogram: [EOG]
+Basic Cardiac Electrophysiology Waveform: [EPS]
+Hemodynamic Waveform: [HD]
+Arterial Pulse Waveform: [HD]  # PS3.03 A.34.8.3; Modality constraint HD.
+Respiratory Waveform: [RESP]
+Multi-channel Respiratory Waveform: [RESP]
+Body Position Waveform: [POS]  # PS3.03 A.34.17.3; Modality constraint POS.
+General Audio Waveform: [AU]
+Basic Voice Audio Waveform: [AU]
+Real-Time Audio Waveform: [AU]
+# --- Radiotherapy -------------------------------------------------------------------------------
+RT Image: [RTIMAGE]
+Enhanced RT Image: [RTIMAGE]
+Enhanced Continuous RT Image: [RTIMAGE]
+RT Dose: [RTDOSE]
+RT Plan: [RTPLAN]
+RT Structure Set: [RTSTRUCT]
+RT Beams Treatment Record: [RTRECORD]
+RT Ion Beams Treatment Record: [RTRECORD]
+RT Brachy Treatment Record: [RTRECORD]
+RT Ion Plan: [RTPLAN]  # PS3.03 A.49.3; ion analogue of RT Plan.
+RT Treatment Summary Record: [RTRECORD]  # PS3.03 A.31.3; treatment record family.
+RT Beams Delivery Instruction: [PLAN]  # PS3.03 A.64.3; delivery instruction, cf. A.86.1.13.
+RT Brachy Application Setup Delivery Instruction: [PLAN]  # PS3.03 A.79.3; delivery instruction.
+# --- 2026e RT radiation delivery (codes RTINTENT/RTSEGANN/RTRAD are outside CID 33) -----------
+RT Physician Intent: []  # PS3.03 A.86.1.2; modality RTINTENT not in the CID 33 closure.
+RT Segment Annotation: []  # PS3.03 A.86.1.3; modality RTSEGANN not in the CID 33 closure.
+RT Radiation Set: []  # PS3.03 A.86.1.4; modality RTRAD not in the CID 33 closure.
+C-Arm Photon-Electron Radiation: []  # PS3.03 A.86.1.5; modality RTRAD not in the CID 33 closure.
+Tomotherapeutic Radiation: []  # PS3.03 A.86.1.6; modality RTRAD not in the CID 33 closure.
+Robotic-Arm Radiation: []  # PS3.03 A.86.1.7; modality RTRAD not in the CID 33 closure.
+RT Radiation Record Set: []  # PS3.03 A.86.1.8; RT Radiation record family, code outside CID 33.
+RT Radiation Salvage Record: []  # PS3.03 A.86.1.9; modality RTRAD not in the CID 33 closure.
+C-Arm Photon-Electron Radiation Record: []  # PS3.03 A.86.1.10; modality RTRAD not in CID 33.
+Tomotherapeutic Radiation Record: []  # PS3.03 A.86.1.11; modality RTRAD not in CID 33.
+Robotic-Arm Radiation Record: []  # PS3.03 A.86.1.12; modality RTRAD not in CID 33.
+RT Radiation Set Delivery Instruction: [PLAN]  # PS3.03 A.86.1.13; Modality constraint PLAN.
+RT Treatment Preparation: [PLAN]  # PS3.03 A.86.1.14; Modality constraint PLAN.
+RT Patient Position Acquisition Instruction: [PLAN]  # PS3.03 A.86.1.17; constraint PLAN.
+# --- Structured reports and documents ----------------------------------------------------------
+Basic Text SR: []  # PS3.03 A.35.1.3; SR document, modality-agnostic (It16 anchor).
+Enhanced SR: []  # PS3.03 A.35.2.3; SR document, modality-agnostic.
+Comprehensive SR: []  # PS3.03 A.35.3.3; SR document, modality-agnostic.
+Extensible SR: []  # PS3.03 A.35.15.3; SR document, modality-agnostic.
+Comprehensive 3D SR: []  # PS3.03 A.35.13.3; SR document, modality-agnostic.
+Acquisition Context SR: []  # PS3.03 A.35.16.3; SR document, modality-agnostic.
+Chest CAD SR: []  # PS3.03 A.35.6.3; SR document, modality-agnostic.
+Colon CAD SR: []  # PS3.03 A.35.10.3; SR document, modality-agnostic.
+Enhanced X-Ray Radiation Dose SR: []  # PS3.03 A.35.22.3; SR document, modality-agnostic.
+Implantation Plan SR Document: []  # PS3.03 A.35.12.3; SR document, modality-agnostic.
+Macular Grid Thickness and Volume Report: []  # PS3.03 A.35.11.3; SR report, agnostic.
+Mammography CAD SR: []  # PS3.03 A.35.5.3; SR document, modality-agnostic.
+Patient Radiation Dose SR: []  # PS3.03 A.35.18.3; SR document, modality-agnostic.
+Performed Imaging Agent Administration SR: []  # PS3.03 A.35.20.3; SR document, agnostic.
+Planned Imaging Agent Administration SR: []  # PS3.03 A.35.19.3; SR document, agnostic.
+Radiopharmaceutical Radiation Dose SR: []  # PS3.03 A.35.14.3; SR document, agnostic.
+Rendition Selection Document: []  # PS3.03 A.35.21.3; RTV document, modality-agnostic.
+Simplified Adult Echo SR: []  # PS3.03 A.35.17.3; SR document, modality-agnostic.
+Spectacle Prescription Report: []  # PS3.03 A.35.9.3; SR report, modality-agnostic.
+Transformation of DICOM SR: []  # PS3.21 header section; not an instance IOD.
+Waveform Annotation SR: []  # PS3.03 A.35.23.3; SR document, modality-agnostic.
+X-Ray Radiation Dose SR: []  # PS3.03 A.35.8.3; SR document, modality-agnostic.
+Key Object Selection Document: [KO]
+Content Assessment Results: [ASMT]
+Real World Value Mapping: [RWV]
+Spatial Fiducials: [FID]
+Spatial Registration: [REG]
+Deformable Spatial Registration: [REG]
+# --- Encapsulated documents (modality-agnostic) --------------------------------------------------
+Encapsulated CDA: []  # PS3.03 A.45.2.3; encapsulated object.
+Encapsulated MTL: []  # PS3.03 A.85.3.3; encapsulated object.
+Encapsulated OBJ: []  # PS3.03 A.85.2.3; encapsulated object.
+Encapsulated PDF: []  # PS3.03 A.45.1.3; encapsulated object.
+Encapsulated STL: []  # PS3.03 A.85.1.3; encapsulated object.
+# --- Derived, surface and raw data (modality-agnostic) --------------------------------------------
+Microscopy Bulk Simple Annotations: []  # PS3.03 A.87.3; annotation IOD, no fixed modality.
+Parametric Map: []  # PS3.03 A.75.3; map IOD, no fixed modality.
+Raw Data: []  # PS3.03 A.37.3; raw data of any source modality.
+Surface Scan Mesh: []  # PS3.03 A.68.3; surface geometry, no fixed modality.
+Surface Scan Point Cloud: []  # PS3.03 A.69.3; surface geometry, no fixed modality.
+Tractography Results: []  # PS3.03 A.78.3; track sets, no fixed modality.
+# --- Presentation states --------------------------------------------------------------------------
+Grayscale Softcopy Presentation State: [PR]
+Color Softcopy Presentation State: [PR]
+Pseudo-Color Softcopy Presentation State: [PR]
+Blending Softcopy Presentation State: [PR]
+Advanced Blending Presentation State: [PR]
+Planar MPR Volumetric Presentation State: [PR]
+Volume Rendering Volumetric Presentation State: [PR]
+Variable Modality LUT Softcopy Presentation State: [PR]
+Waveform Presentation State: [PR]
+Waveform Acquisition Presentation State: [PR]
+XA/XRF Grayscale Softcopy Presentation State: [PR]
+# --- Procedure protocols ---------------------------------------------------------------------------
+CT Defined Procedure Protocol: [CTPROTOCOL]
+CT Performed Procedure Protocol: [CTPROTOCOL]
+XA Defined Procedure Protocol: [XA]  # PS3.03 A.82.5.3; no dedicated protocol code in CID 33.
+XA Performed Procedure Protocol: [XA]  # PS3.03 A.82.4.3; no dedicated protocol code in CID 33.
+# --- Modality-agnostic IODs ------------------------------------------------------------------------
+Color Palette: []
+Hanging Protocol: []
+Protocol Approval: []
+Generic Implant Template: []
+Implant Assembly Template: []
+Implant Template Group: []
+Secondary Capture Image: []
+Multi-frame Grayscale Byte Secondary Capture Image: []
+Multi-frame Grayscale Word Secondary Capture Image: []
+Multi-frame Single Bit Secondary Capture Image: []
+Multi-frame True Color Secondary Capture Image: []
+Basic Film Session: []
+Basic Film Box: []
+Basic Image Box: []
+Basic Annotation Box: []
+Basic Structured Display: []
+Printer: []
+Printer Configuration: []
+Print Job: []
+Presentation LUT: []
+Display System: []
+Storage Commitment: []
+Media Creation Management: []
+Procedure Log: []
+Unified Procedure Step: []
+Modality Performed Procedure Step: []
+Inventory: []
+Inventory Creation: []
+Instance Availability Notification: []
+Basic Directory: []

@@ -1,0 +1,52 @@
+[source]
+base_url = "https://dicom.nema.org/medical/dicom/current/source/docbook"
+html_base_url = "https://dicom.nema.org/medical/dicom/current/output/html"
+xml_dir = "dicom_standart"
+timeout_seconds = 120
+max_retries = 5
+concurrency = 4
+
+[storage]
+cache_dir = ".cache"
+keep_versions = 2
+
+[embedding]
+provider = "local"                              # local or openai_compatible
+
+[embedding.local]
+model = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+cache_dir = ".cache/models"
+device = "cpu"                                  # cpu, cuda, auto
+threads = 0                                     # 0 = auto
+
+[embedding.openai_compatible]
+base_url = "https://api.openai.com/v1"
+model = "text-embedding-3-small"
+api_key = ""                                    # prefer the environment variable
+dimensions = 0                                  # 0 = model default
+max_batch_size = 128
+max_batch_tokens = 240000
+
+[index]
+chunk_max_tokens = 0                            # 0 = 0.85 × model window
+chunk_overlap_pct = 12
+embed_codes = false
+include_withdrawn_parts = true
+parts = []                                      # [] = all
+
+[search]
+limit_default = 8
+limit_max = 25
+rrf_k = 60
+max_per_section = 2
+
+[update]
+check_on_start = true
+check_interval_hours = 24
+
+[server]
+transport = "stdio"                             # stdio or http
+host = "127.0.0.1"
+port = 8765
+path = "/mcp"
+auth_token = ""                                 # optional static bearer token for http

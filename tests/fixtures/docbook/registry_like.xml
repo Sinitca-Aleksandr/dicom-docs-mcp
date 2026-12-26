@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<book xmlns="http://docbook.org/ns/docbook" label="PS3.99" version="5.0" xml:id="PS3.99">
+  <title>PS3.99</title>
+  <subtitle>DICOM PS3.99 2026z - Synthetic Data Dictionary</subtitle>
+  <chapter label="6" status="1" xml:id="chapter_6">
+    <title>Registry of Synthetic Elements</title>
+    <table frame="box" label="6-1" rules="all" xml:id="table_6-1">
+      <caption>Registry of Synthetic Elements</caption>
+      <thead>
+        <tr>
+          <th><para>Tag</para></th>
+          <th><para>Name</para></th>
+          <th><para>Keyword</para></th>
+          <th><para>VR</para></th>
+          <th><para>VM</para></th>
+          <th><para/></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr valign="top">
+          <td align="left" colspan="1" rowspan="1"><para>(0099,0001)</para></td>
+          <td align="left"><para>Synthetic Element Name</para></td>
+          <td align="left"><para>SyntheticElementName</para></td>
+          <td align="left"><para>LO</para></td>
+          <td align="left"><para>1</para></td>
+          <td align="left"/>
+        </tr>
+        <tr valign="top">
+          <td align="left" colspan="1" rowspan="1"><para>(0099,0002)</para></td>
+          <td align="left"><para><emphasis role="italic">Retired Synthetic Name</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">RetiredSyntheticName</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">LO</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">1</emphasis></para></td>
+          <td align="left"><para><emphasis role="italic">RET</emphasis></para></td>
+        </tr>
+        <tr valign="top">
+          <td align="left"><para>(0099,0003)</para></td>
+          <td align="left"><para>Another Synthetic Name</para></td>
+          <td align="left"><para>AnotherSyntheticName</para></td>
+          <td align="left"><para>US</para></td>
+          <td align="left"><para>1-n</para></td>
+          <td align="left"><para>RET</para></td>
+        </tr>
+      </tbody>
+    </table>
+  </chapter>
+</book>

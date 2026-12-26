@@ -1,0 +1,422 @@
+# Acceptance query set of iteration It17 (plan §1 S2, §6 It17).
+#
+# Schema (version 1) — validated by tools/acceptance.py::load_queries:
+#
+#   version: 1                      # the schema version; anything else is rejected
+#   queries:
+#     - id: <unique string>         # stable identifier used in docs/acceptance.md
+#       query: <text>               # the exact text the server searches with
+#       kind: tag | descriptive     # how the query is evaluated
+#       lang: en | ru               # ru queries must contain Cyrillic characters
+#       expect:                     # at least one key; the keys that fit the kind:
+#         tags: [...]               #   canonical "(gggg,eeee)" tags (lowercase hex)
+#         keywords: [...]           #   DICOM keywords, e.g. "PatientName"
+#         parts: [...]              #   canonical part ids, e.g. "PS3.03", "RN"
+#         sections: [...]           #   section xml:ids, e.g. "sect_CID_29"
+#         terms: [...]              #   short key terms (<= 60 chars); ALL must appear
+#                                   #   in the text of one hit
+#
+# Evaluation (tools/acceptance.py):
+#   - kind=tag: the query passes when an expected tag appears in the tags of a top-5 hit
+#     or in the result tag_match (tag_match counts as rank 1), or an expected keyword
+#     appears in tag_match.keyword or in the text of a top-5 hit. Tag comparisons are
+#     case-insensitive; the keyword group is checked per hit after the tag group.
+#   - kind=descriptive: the query passes when a top-5 hit matches an expected part, or
+#     carries an expected section xml:id, or holds every expected term in its text
+#     (snippet + section title + breadcrumb, case-insensitive).
+#   - kind=tag needs tags or keywords; kind=descriptive needs parts, sections or terms.
+#   - Recall@5 = share of queries with a passing hit in the top 5; MRR uses the rank of
+#     the first passing hit (None counts as 0).
+#
+# DATA RULE (AGENTS.md): only tags, keywords, part ids, xml:ids and short phrases; never
+# copy DICOM Standard descriptions or definitions text into this file.
+#
+# Counts: 28 tag-targeted EN, 16 descriptive EN, 12 RU (plan It17: >= 25 / >= 15 / >= 10).
+
+version: 1
+queries:
+  # --- tag-targeted, English -------------------------------------------------------------
+  - id: tag-en-01
+    query: "What is the VR of (0028,0002)?"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0028,0002)"]
+      keywords: ["SamplesPerPixel"]
+  - id: tag-en-02
+    query: "Find the tag for KVP and show its usage for CT"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0018,0060)"]
+      keywords: ["KVP"]
+  - id: tag-en-03
+    query: "Look up PatientName (0010,0010) and list where it is used"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0010,0010)"]
+      keywords: ["PatientName"]
+  - id: tag-en-04
+    query: "Where is PatientID (0010,0020) defined in the data dictionary?"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0010,0020)"]
+      keywords: ["PatientID"]
+  - id: tag-en-05
+    query: "What does tag 0010.0030 stand for?"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0010,0030)"]
+  - id: tag-en-06
+    query: "Resolve the packed tag 1048592 to its data element"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0010,0010)"]
+      keywords: ["PatientName"]
+  - id: tag-en-07
+    query: "Tell me about PhotometricInterpretation (0028,0004)"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0028,0004)"]
+      keywords: ["PhotometricInterpretation"]
+  - id: tag-en-08
+    query: "What are the tags for Rows and Columns of an image?"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0028,0010)", "(0028,0011)"]
+  - id: tag-en-09
+    query: "Find PixelSpacing (0028,0030) and its enumerated values"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0028,0030)"]
+      keywords: ["PixelSpacing"]
+  - id: tag-en-10
+    query: "What is the Modality tag (0008,0060) and which IODs use it?"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0008,0060)"]
+      keywords: ["Modality"]
+  - id: tag-en-11
+    query: "SeriesNumber (0020,0011): where is it used?"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0020,0011)"]
+      keywords: ["SeriesNumber"]
+  - id: tag-en-12
+    query: "InstanceNumber 0020,0013 in the CT Image IOD"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0020,0013)"]
+      keywords: ["InstanceNumber"]
+  - id: tag-en-13
+    query: "What is SOPClassUID (0008,0016)?"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0008,0016)"]
+      keywords: ["SOPClassUID"]
+  - id: tag-en-14
+    query: "Look up SOPInstanceUID 0008.0018"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0008,0018)"]
+      keywords: ["SOPInstanceUID"]
+  - id: tag-en-15
+    query: "ConvolutionKernel (0018,1210) for CT reconstruction"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0018,1210)"]
+      keywords: ["ConvolutionKernel"]
+  - id: tag-en-16
+    query: "WindowCenter and WindowWidth: which tags are they?"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0028,1050)", "(0028,1051)"]
+  - id: tag-en-17
+    query: "RescaleIntercept (0028,1052) and RescaleSlope (0028,1053) for CT HU"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0028,1052)", "(0028,1053)"]
+  - id: tag-en-18
+    query: "BitsAllocated (0028,0100) in the Image Pixel Module"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0028,0100)"]
+      keywords: ["BitsAllocated"]
+  - id: tag-en-19
+    query: "What is StudyInstanceUID (0020,000D)?"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0020,000D)"]
+      keywords: ["StudyInstanceUID"]
+  - id: tag-en-20
+    query: "SeriesInstanceUID 0020,000E and FrameOfReferenceUID (0020,0052)"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0020,000E)", "(0020,0052)"]
+  - id: tag-en-21
+    query: "SliceThickness (0018,0050) in the CT module"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0018,0050)"]
+      keywords: ["SliceThickness"]
+  - id: tag-en-22
+    query: "What is TransferSyntaxUID (0002,0010)?"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0002,0010)"]
+      keywords: ["TransferSyntaxUID"]
+  - id: tag-en-23
+    query: "PatientAge (0010,1010) and PatientWeight (0010,1030)"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0010,1010)", "(0010,1030)"]
+  - id: tag-en-24
+    query: "NumberOfFrames (0028,0008) for multi-frame images"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0028,0008)"]
+      keywords: ["NumberOfFrames"]
+  - id: tag-en-25
+    query: "What changed for tag (0028,0002) in the latest release notes?"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0028,0002)"]
+  - id: tag-en-26
+    query: "BodyPartExamined (0018,0015) and PatientPosition (0018,5100)"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0018,0015)", "(0018,5100)"]
+  - id: tag-en-27
+    query: "ImageType (0008,0008): ORIGINAL, DERIVED and SECONDARY"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0008,0008)"]
+      keywords: ["ImageType"]
+  - id: tag-en-28
+    query: "AccessionNumber (0008,0050) on the study level"
+    kind: tag
+    lang: en
+    expect:
+      tags: ["(0008,0050)"]
+      keywords: ["AccessionNumber"]
+
+  # --- descriptive, English ---------------------------------------------------------------
+  - id: desc-en-01
+    query: "Which attributes are mandatory in the Image Plane Module?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.03"]
+      terms: ["Image Plane", "Module"]
+  - id: desc-en-02
+    query: "What attributes does the Person Identification Macro hold?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.03"]
+      terms: ["Person Identification"]
+  - id: desc-en-03
+    query: "What is the SOP Class UID of CT Image Storage?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.04"]
+      terms: ["CT Image Storage"]
+  - id: desc-en-04
+    query: "Which standard SOP classes exist for ultrasound imaging?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.04"]
+      terms: ["Ultrasound"]
+  - id: desc-en-05
+    query: "Which modules does the CT Image IOD contain?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.03"]
+      terms: ["CT Image", "Module"]
+  - id: desc-en-06
+    query: "How is the Enhanced MR Image Storage SOP class specified?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.04"]
+      terms: ["Enhanced MR"]
+  - id: desc-en-07
+    query: "What is CID 29 and which modality codes does it define?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.16"]
+      sections: ["sect_CID_29"]
+  - id: desc-en-08
+    query: "How are context groups and code meanings defined in PS3.16?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.16"]
+      terms: ["context group"]
+  - id: desc-en-09
+    query: "How does the PS3.6 data dictionary mark retired data elements?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.06"]
+      terms: ["retired"]
+  - id: desc-en-10
+    query: "What is the relationship between IODs and modules in PS3.3?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.03"]
+      terms: ["IOD", "Module"]
+  - id: desc-en-11
+    query: "Which attributes describe the pixel data in the Image Pixel Module?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.03"]
+      terms: ["Image Pixel"]
+  - id: desc-en-12
+    query: "How does PS3.5 describe the encoding of data elements?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.05"]
+      terms: ["encoding"]
+  - id: desc-en-13
+    query: "Where is the UID registry of PS3.6 and what does it list?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.06"]
+      terms: ["UID"]
+  - id: desc-en-14
+    query: "What does PS3.14 say about the grayscale standard display function?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.14"]
+  - id: desc-en-15
+    query: "How are DICOM files and media organized according to PS3.10?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.10"]
+  - id: desc-en-16
+    query: "How are imaging reports expressed with HL7 CDA?"
+    kind: descriptive
+    lang: en
+    expect:
+      parts: ["PS3.20"]
+      terms: ["HL7"]
+
+  # --- Russian (tag and descriptive) -------------------------------------------------------
+  - id: ru-01
+    query: "В каком разделе описан Pixel Spacing?"
+    kind: descriptive
+    lang: ru
+    expect:
+      parts: ["PS3.03"]
+      terms: ["Pixel Spacing"]
+  - id: ru-02
+    query: "Найди тег для PatientName"
+    kind: tag
+    lang: ru
+    expect:
+      tags: ["(0010,0010)"]
+      keywords: ["PatientName"]
+  - id: ru-03
+    query: "Какой VR у тега (0028,0002)?"
+    kind: tag
+    lang: ru
+    expect:
+      tags: ["(0028,0002)"]
+  - id: ru-04
+    query: "Где описан модуль Image Plane?"
+    kind: descriptive
+    lang: ru
+    expect:
+      parts: ["PS3.03"]
+      terms: ["Image Plane"]
+  - id: ru-05
+    query: "Какой SOP Class UID у CT Image Storage?"
+    kind: descriptive
+    lang: ru
+    expect:
+      parts: ["PS3.04"]
+      terms: ["CT Image Storage"]
+  - id: ru-06
+    query: "Найди тег Modality (0008,0060)"
+    kind: tag
+    lang: ru
+    expect:
+      tags: ["(0008,0060)"]
+      keywords: ["Modality"]
+  - id: ru-07
+    query: "Какие атрибуты обязательны в модуле Patient Relationship?"
+    kind: descriptive
+    lang: ru
+    expect:
+      parts: ["PS3.03"]
+      terms: ["Patient Relationship"]
+  - id: ru-08
+    query: "Опиши тег (0010,0020) PatientID"
+    kind: tag
+    lang: ru
+    expect:
+      tags: ["(0010,0020)"]
+      keywords: ["PatientID"]
+  - id: ru-09
+    query: "Что такое CID 29 и какие коды модальностей он описывает?"
+    kind: descriptive
+    lang: ru
+    expect:
+      parts: ["PS3.16"]
+      sections: ["sect_CID_29"]
+  - id: ru-10
+    query: "Найди информацию о теге PixelSpacing (0028,0030)"
+    kind: tag
+    lang: ru
+    expect:
+      tags: ["(0028,0030)"]
+      keywords: ["PixelSpacing"]
+  - id: ru-11
+    query: "Какой тег у атрибута ConvolutionKernel?"
+    kind: tag
+    lang: ru
+    expect:
+      tags: ["(0018,1210)"]
+      keywords: ["ConvolutionKernel"]
+  - id: ru-12
+    query: "Что изменилось для тега (0028,0002) в примечаниях к выпуску?"
+    kind: tag
+    lang: ru
+    expect:
+      tags: ["(0028,0002)"]

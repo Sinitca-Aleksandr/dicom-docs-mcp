@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<book xmlns="http://docbook.org/ns/docbook" label="PS3.99" version="5.0" xml:id="PS3.99">
+  <title>PS3.99</title>
+  <subtitle>DICOM PS3.99 2026z - Synthetic Fixture Part</subtitle>
+  <chapter label="1" status="1" xml:id="chapter_1">
+    <title>Invented Overview</title>
+    <para xml:id="para_00000000-0000-4000-8000-000000000001">An invented introductory paragraph.</para>
+    <section label="1.1 " status="2" xml:id="sect_1.1">
+      <title>First Nested Section</title>
+      <para xml:id="para_00000000-0000-4000-8000-000000000002">Text of the first nested section.</para>
+      <note xml:id="note_1.1-1">
+        <para>An invented note body without an identifier.</para>
+      </note>
+      <variablelist spacing="compact">
+        <title>Allowed Values:</title>
+        <varlistentry>
+          <term><literal>Y</literal></term>
+          <listitem><para>An invented description of the first value.</para></listitem>
+        </varlistentry>
+        <varlistentry>
+          <term><literal>N</literal></term>
+          <listitem><para>An invented description of the second value.</para></listitem>
+        </varlistentry>
+      </variablelist>
+      <section label="1.1.1" status="3" xml:id="sect_1.1.1">
+        <title>Deepest Section</title>
+        <para xml:id="para_00000000-0000-4000-8000-000000000003">Text of the deepest section.</para>
+        <informalequation xml:id="eq_1.1.1-1">
+          <math xmlns="http://www.w3.org/1998/Math/MathML">
+            <mi>a</mi><mo>=</mo><mfrac><mn>1</mn><mn>2</mn></mfrac>
+          </math>
+        </informalequation>
+        <figure xml:id="figure_1-1" label="1-1">
+          <title>An Invented Figure</title>
+          <mediaobject>
+            <imageobject>
+              <imagedata fileref="figures/invented.svg" width="100%"/>
+            </imageobject>
+          </mediaobject>
+        </figure>
+      </section>
+      <para xml:id="para_00000000-0000-4000-8000-000000000004">A paragraph after the nested section.</para>
+      <example xml:id="example_1-1">
+        <title>An Invented Example</title>
+        <programlisting>  first line
+second line
+    third line
+</programlisting>
+      </example>
+    </section>
+    <para>Paragraph without an identifier.</para>
+    <table frame="box" label="1-1" rules="all" xml:id="table_1-1">
+      <caption>An Invented Caption</caption>
+      <thead>
+        <tr><th><para>Column One</para></th><th><para>Column Two</para></th></tr>
+      </thead>
+      <tbody>
+        <tr><td><para>alpha</para></td><td><para>beta</para></td></tr>
+      </tbody>
+    </table>
+  </chapter>
+</book>
