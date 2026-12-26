@@ -95,6 +95,14 @@ def _widens(job: dict[str, Any]) -> bool:
     )
 
 
+RELEASE_JOBS_ORDER: Final = (("build", "ci"), ("publish", "build"), ("github-release", "publish"))
+RELEASE_TAG_GLOBS: Final = (
+    "v[0-9]+.[0-9]+.[0-9]+",
+    "v[0-9]+.[0-9]+.[0-9]+rc[0-9]+",
+    "v[0-9]+.[0-9]+.[0-9]+[ab][0-9]+",
+)
+
+
 @pytest.mark.parametrize("name", WORKFLOW_NAMES)
 def test_every_workflow_is_a_mapping_with_triggers_and_jobs(name: str) -> None:
     """GitHub refuses a workflow without jobs; ``on`` must be a key, not the boolean ``True``."""
@@ -174,3 +182,36 @@ def test_pin_guard_cannot_be_skipped_by_a_comment_it_cannot_parse() -> None:
         "actions/upload-artifact@v4: expected owner/repo@<40 hex digits>",
         f"astral-sh/setup-uv@{CHECKOUT_SHA}: expected a version comment like # v1.2.3",
     ]
+
+
+def test_release_triggers_only_on_version_tags() -> None:
+    """D7: tag pushes only, with exactly the three globs of the uv guide."""
+    triggers = _workflow("release.yml")["on"]
+    assert set(triggers) == {"push"}
+    assert triggers["push"] == {"tags": list(RELEASE_TAG_GLOBS)}
+
+
+@pytest.mark.parametrize(("job", "needs"), RELEASE_JOBS_ORDER)
+def test_release_jobs_run_in_order(job: str, needs: str) -> None:
+    """D1/D6: CI gates the build, the build gates publishing, publishing gates the release."""
+    assert _workflow("release.yml")["jobs"][job]["needs"] == needs
+
+
+def test_release_publishes_with_least_privilege() -> None:
+    """D6: publish holds `id-token: write` under `pypi`; github-release holds `contents: write`."""
+    jobs = _workflow("release.yml")["jobs"]
+    assert jobs["publish"]["environment"]["name"] == "pypi"
+    for name, job in jobs.items():
+        permissions = job.get("permissions", {})
+        if "id-token" in permissions:
+            assert name == "publish" and permissions["id-token"] == "write"
+        if "contents" in permissions:
+            assert permissions["contents"] == ("write" if name == "github-release" else "read")
+
+
+def test_every_release_job_declares_permissions_or_calls_a_workflow() -> None:
+    jobs = _workflow("release.yml")["jobs"]
+    undeclared = [
+        name for name, job in jobs.items() if "uses" not in job and "permissions" not in job
+    ]
+    assert undeclared == []

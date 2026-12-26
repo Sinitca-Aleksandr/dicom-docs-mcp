@@ -124,6 +124,19 @@ uv run dicom-docs-mcp check-update
 The `update_documentation` MCP tool does the same check from inside the server; it rebuilds the
 index in the background when a new edition is available.
 
+## Releases
+
+Maintainers cut releases from CI on the working branch `init-repo`:
+
+1. Bump `__version__` in `src/dicom_docs_mcp/__init__.py`, update `CHANGELOG.md`, run `uv lock`,
+   commit.
+2. Tag the commit: `git tag -a v<version> -m "<version>"`, then `git push origin v<version>`.
+3. The release workflow runs CI, builds, checks that the tag equals the package version, guards the
+   archives against downloaded standard data, smoke-tests them, publishes to PyPI through trusted
+   publishing, and creates the GitHub release (a pre-release when the version has an `rc`/`a`/`b`
+   suffix).
+4. A version number is never reused: on any upload problem, fix forward with a new number.
+
 ## Troubleshooting
 
 **First launch is slow (up to 15 minutes)**

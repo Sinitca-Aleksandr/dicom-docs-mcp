@@ -8,26 +8,30 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
+import yaml
 
 import dicom_docs_mcp
 
 PROJECT_ROOT: Final = Path(__file__).resolve().parents[2]
 PYPROJECT: Final = PROJECT_ROOT / "pyproject.toml"
 LICENSE: Final = PROJECT_ROOT / "LICENSE"
+RELEASE_WORKFLOW: Final = PROJECT_ROOT / ".github" / "workflows" / "release.yml"
 REPOSITORY_URL: Final = "https://github.com/Sinitca-Aleksandr/dicom-docs-mcp"
 VERSION_PATTERN: Final = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)\d+)?$")
-# It21 replaces this constant with the `on.push.tags` globs of .github/workflows/release.yml.
-TAG_GLOBS: Final = (
-    "v[0-9]+.[0-9]+.[0-9]+",
-    "v[0-9]+.[0-9]+.[0-9]+rc[0-9]+",
-    "v[0-9]+.[0-9]+.[0-9]+[ab][0-9]+",
-)
 
 
 def _pyproject() -> dict[str, Any]:
     """Return the parsed ``pyproject.toml``."""
     with PYPROJECT.open("rb") as handle:
         return tomllib.load(handle)
+
+
+def _release_tag_globs() -> tuple[str, ...]:
+    """Return the ``on.push.tags`` globs of ``.github/workflows/release.yml`` (plan D7)."""
+    with RELEASE_WORKFLOW.open(encoding="utf-8") as handle:
+        document = yaml.load(handle, Loader=yaml.BaseLoader)
+    assert document["on"]["push"]["tags"]
+    return tuple(document["on"]["push"]["tags"])
 
 
 def _glob_to_regex(pattern: str) -> str:
@@ -68,10 +72,10 @@ def test_glob_translation_full_matches_its_own_release_form(glob: str, tag: str)
     assert re.fullmatch(_glob_to_regex(glob), tag)
 
 
-def test_the_version_tag_releases_through_the_tag_globs() -> None:
-    """The release workflow fires for ``v<version>``: the tag full-matches at least one glob."""
+def test_the_version_tag_releases_through_the_workflow() -> None:
+    """The release workflow fires for ``v<version>``: the tag full-matches at least one tag glob."""
     tag = "v" + dicom_docs_mcp.__version__
-    assert any(re.fullmatch(_glob_to_regex(glob), tag) for glob in TAG_GLOBS)
+    assert any(re.fullmatch(_glob_to_regex(glob), tag) for glob in _release_tag_globs())
 
 
 def test_project_metadata_is_pypi_ready() -> None:

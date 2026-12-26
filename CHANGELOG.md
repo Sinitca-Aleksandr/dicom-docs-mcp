@@ -77,7 +77,7 @@ below.
 - AGENTS.md: `uv build` in Commands and a short release rule
 
 ### Verification
-- 2508 tests pass (2 skipped: network tests, marked `network`)
+- 2517 tests pass (2 skipped: network tests, marked `network`)
 - ruff: all checks passed
 - pyright: 0 errors, 0 warnings, 0 informations
 - `uv build` yields `dicom_docs_mcp-0.1.0rc1-py3-none-any.whl` and

@@ -12,6 +12,7 @@ Read the plan sections named in your brief before writing code.
 ## Commands
 
 - `uv sync` - create `.venv` and install the locked dependencies.
+- `uv build` - build the sdist and wheel into `dist/` (git-ignored).
 - `uv run pytest -q` - tests.
 - `uv run ruff check .` - lint.
 - `uv run pyright` - type check (standard mode).
@@ -54,6 +55,15 @@ Read the plan sections named in your brief before writing code.
   labels are fine (see `docs/source-structure-notes.md`).
 - Downloads go only into `.cache/` (models, index, census) or `dicom_standart/` (source XML).
   Both are git-ignored; nothing under them is ever staged.
+
+## Releases
+
+- The version lives only in `src/dicom_docs_mcp/__init__.py`; bump it and `CHANGELOG.md`,
+  run `uv lock`, commit.
+- Release by pushing an annotated `v<version>` tag; the release workflow gates, builds,
+  publishes and releases (details: README "Releases", plan `1798281478812`).
+- A version number is never reused; a tag may move only before anything of that version
+  reached PyPI.
 
 ## Iteration protocol and report
 
