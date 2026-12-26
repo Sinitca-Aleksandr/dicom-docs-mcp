@@ -53,6 +53,22 @@ Register the server in your MCP client (e.g. Claude Desktop, Cursor, Continue).
 
 Replace `I:\git\dicom-docs-mcp` with the path to your local clone.
 
+### Agent-specific setup
+
+**Claude Desktop** — edit `claude_desktop_config.json` (Windows: `%APPDATA%\Claude\`, macOS: `~/Library/Application Support/Claude/`). Add the server under `mcpServers` using the Generic JSON snippet above.
+
+**Claude Code** — register via the CLI:
+
+```bash
+claude mcp add dicom-docs -- uvx --from dicom-docs-mcp dicom-docs-mcp serve
+```
+
+Or create `.mcp.json` in the project root with the same `mcpServers` structure.
+
+**Kilo (KiloCode)** — add the server in Kilo's MCP settings (project or global config). The format mirrors the generic `mcpServers` JSON with `command` and `args`.
+
+**Codex, OpenCode, and other MCP-compatible agents** — the server communicates over stdio. Set the command to `uvx --from dicom-docs-mcp dicom-docs-mcp serve` (or the `uv run` variant for development). Consult your agent's documentation for the exact config file path and schema.
+
 ## Configuration
 
 The server reads its settings from a TOML file. The lookup order is:
