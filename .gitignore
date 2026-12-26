@@ -4,6 +4,9 @@ dicom_standart/
 # Derived data: index, models, census, logs (rebuildable)
 .cache/
 
+# Generated documentation (census notes, acceptance report)
+docs/
+
 # Local configuration (may contain secrets)
 dicom-docs-mcp.toml
 

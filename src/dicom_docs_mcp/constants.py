@@ -71,7 +71,7 @@ _PART_TITLES: Final[Mapping[int, str]] = MappingProxyType(
     }
 )
 """Titles of edition 2026e; identical in every ``<subtitle>`` (verified by the census, see
-``docs/source-structure-notes.md``). The published listing is at
+``tools/census.py``). The published listing is at
 https://www.dicomstandard.org/current."""
 
 PARTS: Final[tuple[PartSpec, ...]] = tuple(

@@ -112,10 +112,10 @@ def test_every_workflow_is_a_mapping_with_triggers_and_jobs(name: str) -> None:
     assert workflow["jobs"]
 
 
-def test_ci_runs_on_pushes_to_main_and_init_repo_and_on_pull_requests() -> None:
-    """D10: the working branch gets CI too; ``workflow_call`` serves the release workflow (D1)."""
+def test_ci_runs_on_pushes_to_main_and_on_pull_requests() -> None:
+    """After the release, CI runs on pushes to `main`; workflow_call serves the release workflow."""
     triggers = _workflow()["on"]
-    assert triggers["push"] == {"branches": ["main", "init-repo"]}
+    assert triggers["push"] == {"branches": ["main"]}
     assert triggers["pull_request"] == {"branches": ["main"]}
     assert "workflow_call" in triggers
     assert set(triggers) == {"push", "pull_request", "workflow_call"}

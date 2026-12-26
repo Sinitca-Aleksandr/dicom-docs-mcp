@@ -128,7 +128,7 @@ index in the background when a new edition is available.
 
 Maintainers cut releases from CI on the working branch `init-repo`:
 
-1. Bump `__version__` in `src/dicom_docs_mcp/__init__.py`, update `CHANGELOG.md`, run `uv lock`,
+1. Bump `__version__` in `src/dicom_docs_mcp/__init__.py`, run `uv lock`,
    commit.
 2. Tag the commit: `git tag -a v<version> -m "<version>"`, then `git push origin v<version>`.
 3. The release workflow runs CI, builds, checks that the tag equals the package version, guards the

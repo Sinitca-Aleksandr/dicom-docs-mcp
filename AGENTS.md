@@ -17,9 +17,9 @@ Read the plan sections named in your brief before writing code.
 - `uv run ruff check .` - lint.
 - `uv run pyright` - type check (standard mode).
 - `uv run dicom-docs-mcp --help` - CLI entry point.
-- `uv run python tools/census.py` - source census (network; writes `docs/source-structure-notes.md`).
+- `uv run python tools/census.py` - source census (network; regenerates `docs/source-structure-notes.md`, git-ignored).
 
-## Environment facts (verified in It0, details in `docs/source-structure-notes.md`)
+## Environment facts (verified in It0; regenerate the details with `tools/census.py`)
 
 - SQLite FTS5 is a **hard requirement**: `uv run python` has it (SQLite 3.49.1,
   `ENABLE_FTS5`). Never depend on `sqlite3.enable_load_extension` (not in every interpreter).
@@ -51,15 +51,14 @@ Read the plan sections named in your brief before writing code.
 ## Data rule
 
 - Never commit or copy DICOM Standard text ((c) NEMA) into the repository: no XML, no table
-  rows, no excerpts. Counts, element names, attribute names, captions, xml:ids and header
-  labels are fine (see `docs/source-structure-notes.md`).
+  rows, no excerpts. Counts, element names, captions and xml:ids are fine; the census summary
+  stays in `.cache/census/summary.json`.
 - Downloads go only into `.cache/` (models, index, census) or `dicom_standart/` (source XML).
   Both are git-ignored; nothing under them is ever staged.
 
 ## Releases
 
-- The version lives only in `src/dicom_docs_mcp/__init__.py`; bump it and `CHANGELOG.md`,
-  run `uv lock`, commit.
+- The version lives only in `src/dicom_docs_mcp/__init__.py`; bump it, run `uv lock`, commit.
 - Release by pushing an annotated `v<version>` tag; the release workflow gates, builds,
   publishes and releases (details: README "Releases", plan `1798281478812`).
 - A version number is never reused; a tag may move only before anything of that version
