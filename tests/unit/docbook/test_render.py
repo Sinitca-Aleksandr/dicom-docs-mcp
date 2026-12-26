@@ -96,6 +96,32 @@ def _rows(inner: str, attributes: str = "") -> Table:
     return parse_table(_first(f"<table {attributes}>{inner}</table>"))
 
 
+LIBXML_MAX_DEPTH: Final = 2048
+"""Deepest nesting the hardened parser accepts on every platform.
+
+libxml2 2.14, bundled in the Linux wheel of lxml, raises ``Excessive depth in document`` beyond
+this many elements even with ``XML_PARSE_HUGE``; the Windows wheel bundles libxml2 2.11.9, which
+has no such limit there. A deeper fixture passes on a Windows machine and fails in CI, so every
+generated document of this module stays below this depth (checked with :func:`_tree_depth`).
+"""
+
+
+def _repetitions(depth: int, opening: str) -> int:
+    """Return how often ``opening`` repeats to nest at least ``depth`` elements deep."""
+    return -(-depth // opening.count("<"))
+
+
+def _tree_depth(element: etree._Element) -> int:
+    """Return the nesting depth of ``element`` (1 for a leaf), without recursion."""
+    deepest = 0
+    stack = [(element, 1)]
+    while stack:
+        node, level = stack.pop()
+        deepest = max(deepest, level)
+        stack.extend((child, level + 1) for child in node if isinstance(child.tag, str))
+    return deepest
+
+
 # --- inline elements -------------------------------------------------------------------------
 
 
@@ -1820,11 +1846,14 @@ def test_deeply_nested_markup_does_not_exhaust_the_recursion_limit(depth: int) -
     assert "deep" in _block(f"<para>{inline}</para>")
     blocks = "<invented>" * depth + "<para>deep</para>" + "</invented>" * depth
     assert "deep" in _block(blocks)
+    # Two elements per repetition: 1200 pairs would nest 2402 levels, past what libxml2 2.14 parses.
+    pairs = _repetitions(depth, "<itemizedlist><listitem>")
     lists = (
-        "<itemizedlist><listitem>" * depth
+        "<itemizedlist><listitem>" * pairs
         + "<para>deep</para>"
-        + "</listitem></itemizedlist>" * depth
+        + "</listitem></itemizedlist>" * pairs
     )
+    assert depth <= _tree_depth(_first(lists)) <= LIBXML_MAX_DEPTH
     assert "deep" in _block(lists)
     math = "<mrow>" * depth + "<mi>deep</mi>" + "</mrow>" * depth
     assert "deep" in math_to_text(_math(math))
@@ -1889,10 +1918,16 @@ def _from_stack(depth: int, action: Callable[[], str]) -> str:
 def test_markup_at_the_recursion_guard_renders_from_a_deep_caller_stack(
     chain: str, depth: int
 ) -> None:
-    """The deepest chain costs six interpreter frames per level; with 200 frames already on
-    the caller's stack the guard must still stop short of the default limit of 1000."""
+    """The deepest chain costs six interpreter frames per level; with 200 frames already on the
+    caller's stack the guard must still stop short of the default limit of 1000.
+
+    Each chain nests at least ``depth`` elements deep and at most :data:`LIBXML_MAX_DEPTH`, so
+    libxml2 parses it on every platform.
+    """
     opening, closing, leaf = GUARD_CHAINS[chain]
-    element = _first(opening * depth + leaf + closing * depth)
+    repetitions = _repetitions(depth, opening)
+    element = _first(opening * repetitions + leaf + closing * repetitions)
+    assert depth <= _tree_depth(element) <= LIBXML_MAX_DEPTH
     assert "deep" in _from_stack(200, lambda: render_block(element))
     assert "deep" in _from_stack(200, lambda: render_inline(element))
     assert "deep" in _from_stack(200, lambda: render_blocks([element])[0])
