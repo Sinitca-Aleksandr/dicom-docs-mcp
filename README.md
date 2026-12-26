@@ -25,6 +25,15 @@ local fastembed model, and writes the SQLite index. Subsequent launches are fast
 
 Register the server in your MCP client (e.g. Claude Desktop, Cursor, Continue).
 
+**PyPI status:** only pre-releases (e.g. `0.1.0rc1`) exist until `0.1.0` is final. uv selects a
+pre-release when it is the only published version (its default pre-release strategy
+`if-necessary` falls back to pre-releases when no stable candidate satisfies the request), so the
+snippets below work as they are. To pin the version explicitly:
+
+```bash
+uvx --from dicom-docs-mcp==0.1.0rc1 dicom-docs-mcp serve
+```
+
 ### Generic JSON (uvx)
 
 ```json
@@ -159,7 +168,9 @@ with `python -c "import sqlite3; print(sqlite3.sqlite_version)"` and confirm FTS
 ## License
 
 The code is licensed under the GNU Affero General Public License v3.0 or later
-(AGPL-3.0-or-later); see [LICENSE](LICENSE). If you run a modified version of this server over a
+(AGPL-3.0-or-later); see
+[LICENSE](https://github.com/Sinitca-Aleksandr/dicom-docs-mcp/blob/main/LICENSE). If you run a
+modified version of this server over a
 network, section 13 of the license requires you to offer its Corresponding Source to the users
 interacting with it remotely.
 

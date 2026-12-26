@@ -1,0 +1,103 @@
+"""Tests of the PyPI packaging metadata: version, tag globs, PEP 639 metadata (plan It20)."""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from pathlib import Path
+from typing import Any, Final
+
+import pytest
+
+import dicom_docs_mcp
+
+PROJECT_ROOT: Final = Path(__file__).resolve().parents[2]
+PYPROJECT: Final = PROJECT_ROOT / "pyproject.toml"
+LICENSE: Final = PROJECT_ROOT / "LICENSE"
+REPOSITORY_URL: Final = "https://github.com/Sinitca-Aleksandr/dicom-docs-mcp"
+VERSION_PATTERN: Final = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)\d+)?$")
+# It21 replaces this constant with the `on.push.tags` globs of .github/workflows/release.yml.
+TAG_GLOBS: Final = (
+    "v[0-9]+.[0-9]+.[0-9]+",
+    "v[0-9]+.[0-9]+.[0-9]+rc[0-9]+",
+    "v[0-9]+.[0-9]+.[0-9]+[ab][0-9]+",
+)
+
+
+def _pyproject() -> dict[str, Any]:
+    """Return the parsed ``pyproject.toml``."""
+    with PYPROJECT.open("rb") as handle:
+        return tomllib.load(handle)
+
+
+def _glob_to_regex(pattern: str) -> str:
+    """Translate the workflow glob subset: literals, ``[...]`` classes, ``+`` repetition.
+
+    A ``.`` is a literal dot, not a regex wildcard, and the result must match the whole tag.
+    """
+    regex = ""
+    index = 0
+    while index < len(pattern):
+        if pattern[index] == "[":
+            end = pattern.index("]", index) + 1
+            regex += pattern[index:end]
+            index = end
+        else:
+            regex += re.escape(pattern[index])
+            index += 1
+        if index < len(pattern) and pattern[index] == "+":
+            regex += "+"
+            index += 1
+    return regex
+
+
+def test_version_is_normalized_pep_440() -> None:
+    assert VERSION_PATTERN.match(dicom_docs_mcp.__version__)
+
+
+@pytest.mark.parametrize(
+    ("glob", "tag"),
+    [
+        ("v[0-9]+.[0-9]+.[0-9]+", "v0.1.0"),
+        ("v[0-9]+.[0-9]+.[0-9]+rc[0-9]+", "v0.1.0rc1"),
+        ("v[0-9]+.[0-9]+.[0-9]+[ab][0-9]+", "v0.1.0a1"),
+        ("v[0-9]+.[0-9]+.[0-9]+[ab][0-9]+", "v0.1.0b2"),
+    ],
+)
+def test_glob_translation_full_matches_its_own_release_form(glob: str, tag: str) -> None:
+    assert re.fullmatch(_glob_to_regex(glob), tag)
+
+
+def test_the_version_tag_releases_through_the_tag_globs() -> None:
+    """The release workflow fires for ``v<version>``: the tag full-matches at least one glob."""
+    tag = "v" + dicom_docs_mcp.__version__
+    assert any(re.fullmatch(_glob_to_regex(glob), tag) for glob in TAG_GLOBS)
+
+
+def test_project_metadata_is_pypi_ready() -> None:
+    project = _pyproject()["project"]
+    assert project["authors"] == [{"name": "Sinitca Aleksandr", "email": "siniza.s.94@gmail.com"}]
+    assert project["license"] == "AGPL-3.0-or-later"
+    assert project["license-files"] == ["LICENSE"]
+    assert project["classifiers"]
+    assert not any(classifier.startswith("License ::") for classifier in project["classifiers"])
+
+
+def test_the_project_urls_all_point_at_the_repository() -> None:
+    urls = _pyproject()["project"]["urls"]
+    assert set(urls) == {"Homepage", "Repository", "Issues", "Changelog"}
+    assert all(url.startswith(REPOSITORY_URL) for url in urls.values())
+
+
+def test_the_license_expression_agrees_with_the_license_file() -> None:
+    """PEP 639 keeps the SPDX expression and the file in sync: a relicense must touch both."""
+    license_expression = _pyproject()["project"]["license"]
+    first_line = LICENSE.read_text(encoding="utf-8").splitlines()[0]
+    assert license_expression == "AGPL-3.0-or-later"
+    assert "GNU AFFERO GENERAL PUBLIC LICENSE" in first_line
+
+
+def test_the_sdist_excludes_downloaded_data() -> None:
+    """The data rule of AGENTS.md holds independent of ``.gitignore`` (S2 of the release plan)."""
+    excludes = _pyproject()["tool"]["hatch"]["build"]["targets"]["sdist"]["exclude"]
+    assert excludes == ["/.cache", "/dicom_standart"]

@@ -16,7 +16,6 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-import dicom_docs_mcp
 from dicom_docs_mcp import cli, constants
 from dicom_docs_mcp.constants import PartSpec
 
@@ -109,10 +108,13 @@ def test_package_imports() -> None:
     assert callable(cli.main)
 
 
-def test_package_version_equals_pyproject() -> None:
+def test_package_version_is_single_sourced() -> None:
+    """Single version source: ``dicom_docs_mcp.__version__`` via the hatch hook (plan It20)."""
     with (PROJECT_ROOT / "pyproject.toml").open("rb") as handle:
-        declared = tomllib.load(handle)["project"]["version"]
-    assert dicom_docs_mcp.__version__ == declared
+        pyproject = tomllib.load(handle)
+    assert "version" not in pyproject["project"]
+    assert "version" in pyproject["project"]["dynamic"]
+    assert pyproject["tool"]["hatch"]["version"]["path"] == "src/dicom_docs_mcp/__init__.py"
 
 
 def test_cli_help_prints_usage_and_exits_zero(runner: CliRunner) -> None:
