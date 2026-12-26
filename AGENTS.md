@@ -58,7 +58,8 @@ Read the plan sections named in your brief before writing code.
 
 ## Releases
 
-- The version lives only in `src/dicom_docs_mcp/__init__.py`; bump it, run `uv lock`, commit.
+- The version is derived from the pushed git tag at build time (`hatch-vcs`); there is no
+  version constant to bump.
 - Release by pushing an annotated `v<version>` tag; the release workflow gates, builds,
   publishes and releases (details: README "Releases", plan `1798281478812`).
 - A version number is never reused; a tag may move only before anything of that version

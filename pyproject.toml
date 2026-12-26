@@ -46,11 +46,15 @@ Changelog = "https://github.com/Sinitca-Aleksandr/dicom-docs-mcp/releases"
 dicom-docs-mcp = "dicom_docs_mcp.cli:main"
 
 [build-system]
-requires = ["hatchling>=1.27"]
+requires = ["hatchling>=1.27", "hatch-vcs>=0.5"]
 build-backend = "hatchling.build"
 
 [tool.hatch.version]
-path = "src/dicom_docs_mcp/__init__.py"
+source = "vcs"
+fallback-version = "0.0.0"
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/dicom_docs_mcp/_version.py"
 
 [tool.hatch.build.targets.sdist]
 exclude = ["/.cache", "/dicom_standart"]
@@ -94,6 +98,7 @@ pythonVersion = "3.12"
 
 [dependency-groups]
 dev = [
+    "packaging>=24.2",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",

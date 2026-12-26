@@ -9,6 +9,7 @@ from typing import Any, Final
 
 import pytest
 import yaml
+from packaging.version import Version
 
 import dicom_docs_mcp
 
@@ -17,7 +18,7 @@ PYPROJECT: Final = PROJECT_ROOT / "pyproject.toml"
 LICENSE: Final = PROJECT_ROOT / "LICENSE"
 RELEASE_WORKFLOW: Final = PROJECT_ROOT / ".github" / "workflows" / "release.yml"
 REPOSITORY_URL: Final = "https://github.com/Sinitca-Aleksandr/dicom-docs-mcp"
-VERSION_PATTERN: Final = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)\d+)?$")
+UNKNOWN_VERSION: Final = "0.0.0+unknown"
 
 
 def _pyproject() -> dict[str, Any]:
@@ -55,8 +56,14 @@ def _glob_to_regex(pattern: str) -> str:
     return regex
 
 
-def test_version_is_normalized_pep_440() -> None:
-    assert VERSION_PATTERN.match(dicom_docs_mcp.__version__)
+def test_version_is_the_installed_metadata_version_and_normalized() -> None:
+    """The runtime version comes from the dist metadata (hatch-vcs derived), never the fallback.
+
+    Development builds carry setuptools-scm dev suffixes (`0.1.0rc2.dev1+g<sha>`); every form must
+    already be PEP 440 normalized.
+    """
+    assert dicom_docs_mcp.__version__ != UNKNOWN_VERSION
+    assert str(Version(dicom_docs_mcp.__version__)) == dicom_docs_mcp.__version__
 
 
 @pytest.mark.parametrize(
@@ -72,9 +79,9 @@ def test_glob_translation_full_matches_its_own_release_form(glob: str, tag: str)
     assert re.fullmatch(_glob_to_regex(glob), tag)
 
 
-def test_the_version_tag_releases_through_the_workflow() -> None:
-    """The release workflow fires for ``v<version>``: the tag full-matches at least one tag glob."""
-    tag = "v" + dicom_docs_mcp.__version__
+@pytest.mark.parametrize("tag", ["v0.1.0", "v0.1.0rc1", "v0.1.0a1", "v0.1.0b2"])
+def test_release_tags_fire_the_workflow(tag: str) -> None:
+    """The tag globs of release.yml full-match every release form, so a pushed tag fires it."""
     assert any(re.fullmatch(_glob_to_regex(glob), tag) for glob in _release_tag_globs())
 
 

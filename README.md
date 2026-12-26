@@ -128,9 +128,9 @@ index in the background when a new edition is available.
 
 Maintainers cut releases from CI on the working branch `init-repo`:
 
-1. Bump `__version__` in `src/dicom_docs_mcp/__init__.py`, run `uv lock`,
-   commit.
-2. Tag the commit: `git tag -a v<version> -m "<version>"`, then `git push origin v<version>`.
+1. Commit the change to release. The version is derived from the git tag at build time
+   (`hatch-vcs`) — there is no version constant to bump.
+2. Tag the commit to release: `git tag -a v<version> -m "<version>"`, then `git push origin v<version>`.
 3. The release workflow runs CI, builds, checks that the tag equals the package version, guards the
    archives against downloaded standard data, smoke-tests them, publishes to PyPI through trusted
    publishing, and creates the GitHub release (a pre-release when the version has an `rc`/`a`/`b`

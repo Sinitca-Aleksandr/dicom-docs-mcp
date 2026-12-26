@@ -7,6 +7,9 @@ dicom_standart/
 # Generated documentation (census notes, acceptance report)
 docs/
 
+# Generated version file (hatch-vcs)
+src/dicom_docs_mcp/_version.py
+
 # Local configuration (may contain secrets)
 dicom-docs-mcp.toml
 
