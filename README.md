@@ -1,24 +1,141 @@
 # dicom-docs-mcp
 
-MCP server that gives AI agents offline access to the DICOM Standard: lookup of data
-elements by tag or keyword and of UIDs, plus hybrid search (BM25 and local embeddings,
-English and Russian) over all 20 parts, with part, modality and IOD filters.
+MCP server that gives AI agents offline access to the DICOM Standard. It downloads the official
+DocBook XML from NEMA, extracts sections, tables, the data element registry, IODs, UIDs and codes,
+indexes them in SQLite (FTS5) plus a local vector matrix, and serves hybrid search, tag and UID
+lookup over MCP.
 
-**Status:** early development. This repository currently holds the project skeleton
-(iteration It0); quickstart, configuration reference and CI documentation follow later.
+## Quickstart
 
-## Development
-
-```console
+```bash
+# 1. Create the virtual environment and install the locked dependencies
 uv sync
-uv run pytest -q
-uv run ruff check .
-uv run pyright
+
+# 2. Download the source edition and build the index
+uv run dicom-docs-mcp init
+
+# 3. Check that the index is ready
+uv run dicom-docs-mcp status
 ```
 
-- `AGENTS.md` - conventions for contributors and coding agents.
-- `docs/source-structure-notes.md` - structure of the DocBook source of the standard.
-- `dicom-docs-mcp.example.toml` - configuration template.
+The first launch takes up to 15 minutes: it downloads the DocBook XML, embeds every chunk with a
+local fastembed model, and writes the SQLite index. Subsequent launches are fast.
 
-The DICOM Standard is (c) NEMA and is not redistributed with this project. Its XML source
-is downloaded on first use into the git-ignored `dicom_standart/` directory.
+## MCP client configuration
+
+Register the server in your MCP client (e.g. Claude Desktop, Cursor, Continue).
+
+### Generic JSON (uvx)
+
+```json
+{
+  "mcpServers": {
+    "dicom-docs-mcp": {
+      "command": "uvx",
+      "args": ["--from", "dicom-docs-mcp", "dicom-docs-mcp", "serve"]
+    }
+  }
+}
+```
+
+### Development variant (uv run)
+
+```json
+{
+  "mcpServers": {
+    "dicom-docs-mcp": {
+      "command": "uv",
+      "args": ["run", "--directory", "I:\\git\\dicom-docs-mcp", "dicom-docs-mcp", "serve"]
+    }
+  }
+}
+```
+
+Replace `I:\git\dicom-docs-mcp` with the path to your local clone.
+
+## Configuration
+
+The server reads its settings from a TOML file. The lookup order is:
+
+1. `--config` CLI option
+2. `$DICOM_DOCS_MCP_CONFIG` environment variable
+3. `./dicom-docs-mcp.toml` in the working directory
+4. Per-user config (`%APPDATA%/dicom-docs-mcp/config.toml` on Windows, `$XDG_CONFIG_HOME/dicom-docs-mcp/config.toml` or `~/.config/dicom-docs-mcp/config.toml` elsewhere)
+
+Copy `dicom-docs-mcp.example.toml` to `dicom-docs-mcp.toml` and edit it. Key settings:
+
+- `[source]`: base URLs for the DocBook XML and HTML, download directory, timeout, retries, concurrency
+- `[storage]`: cache directory, number of index versions to keep
+- `[embedding]`: provider (`local` or `openai_compatible`), model name, API key, batch sizes
+- `[index]`: chunk size, overlap, part selection, whether to index withdrawn parts
+- `[search]`: default and max result limits, RRF constant, max chunks per section
+- `[update]`: whether to check for a new edition on start, check interval in hours
+- `[server]`: transport (`stdio` or `http`), host, port, path, optional bearer token
+
+Every setting can be overridden by an environment variable named `DICOM_DOCS_<SECTION>__<KEY>`
+(e.g. `DICOM_DOCS_EMBEDDING__PROVIDER=openai_compatible`).
+
+See the plan (§5.10) for the full configuration reference.
+
+## Data locations
+
+- `dicom_standart/` — downloaded source XML (git-ignored)
+- `.cache/` — index, state file, logs, embedding model cache (git-ignored)
+
+Both directories are created automatically on first run. Nothing under them is ever staged.
+
+## Update workflow
+
+The index becomes stale when NEMA publishes a new edition. Update it with:
+
+```bash
+# Check the remote edition and rebuild if it changed
+uv run dicom-docs-mcp update
+
+# Or check only (no rebuild)
+uv run dicom-docs-mcp check-update
+```
+
+The `update_documentation` MCP tool does the same check from inside the server; it rebuilds the
+index in the background when a new edition is available.
+
+## Troubleshooting
+
+**First launch is slow (up to 15 minutes)**
+
+The first run downloads the full DocBook source and embeds every chunk with the local model. This
+is a one-time cost; subsequent launches are fast. Run `init` (it blocks until the build finishes).
+For a non-blocking build, start the server with `serve` and call `update_documentation`; the
+server process keeps the build alive and `status` reports progress.
+
+**Proxies or firewalls block the download**
+
+Set `source.base_url` and `source.html_base_url` to a mirror, or configure your proxy in the
+environment (`HTTP_PROXY`, `HTTPS_PROXY`). The downloader retries 429 and 5xx errors with backoff.
+
+**API key for remote embeddings**
+
+When `embedding.provider = "openai_compatible"`, set the key in the environment:
+
+```bash
+# Windows PowerShell
+$env:DICOM_DOCS_EMBEDDING__OPENAI_COMPATIBLE__API_KEY = "sk-..."
+
+# Or in dicom-docs-mcp.toml (less secure)
+[embedding.openai_compatible]
+api_key = "sk-..."
+```
+
+The key is never logged or echoed in error messages.
+
+**Non-ASCII paths**
+
+On Windows, the user profile path may contain non-ASCII characters. Keep all caches inside the
+project (`.cache/`) and pass `cache_dir` explicitly to fastembed. The example configuration already
+does this. Open text files as UTF-8 (the server does this automatically).
+
+**SQLite FTS5 not available**
+
+The index requires SQLite with FTS5 enabled. The `uv run python` interpreter bundled with this
+project has it (SQLite 3.49.1, `ENABLE_FTS5`). If you run the server with a different Python, check
+with `python -c "import sqlite3; print(sqlite3.sqlite_version)"` and confirm FTS5 is compiled in.
