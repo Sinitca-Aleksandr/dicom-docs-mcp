@@ -37,11 +37,12 @@ Initial release. Iterations It0–It18 complete.
 
 ### Added (It18)
 - README.md with quickstart, MCP client configuration, configuration reference, data locations, update workflow and troubleshooting
-- LICENSE (MIT for the code; DICOM Standard content is © NEMA and is not redistributed)
+- LICENSE (AGPL-3.0-or-later for the code; DICOM Standard content is © NEMA and is not redistributed)
 - CHANGELOG.md (this file)
 - .github/workflows/ci.yml (GitHub Actions: uv sync, ruff, pyright, pytest)
 
 ### Changed
+- Relicensed the code from MIT to GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)
 - Declared pydantic and pydantic_core as direct dependencies (It12)
 
 ### Verification

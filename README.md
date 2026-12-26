@@ -155,3 +155,13 @@ does this. Open text files as UTF-8 (the server does this automatically).
 The index requires SQLite with FTS5 enabled. The `uv run python` interpreter bundled with this
 project has it (SQLite 3.49.1, `ENABLE_FTS5`). If you run the server with a different Python, check
 with `python -c "import sqlite3; print(sqlite3.sqlite_version)"` and confirm FTS5 is compiled in.
+
+## License
+
+The code is licensed under the GNU Affero General Public License v3.0 or later
+(AGPL-3.0-or-later); see [LICENSE](LICENSE). If you run a modified version of this server over a
+network, section 13 of the license requires you to offer its Corresponding Source to the users
+interacting with it remotely.
+
+The DICOM Standard is © NEMA and is not redistributed by this project; the server downloads it on
+demand from NEMA's official site and indexes it locally.

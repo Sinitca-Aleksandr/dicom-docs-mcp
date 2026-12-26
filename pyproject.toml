@@ -3,6 +3,8 @@ name = "dicom-docs-mcp"
 version = "0.1.0"
 description = "MCP server that gives AI agents offline access to the DICOM Standard"
 readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "fastembed>=0.10.0",
