@@ -1,5 +1,7 @@
 # dicom-docs-mcp
 
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/sinitca-aleksandr/dicom-docs-mcp)
+
 MCP server that gives AI agents offline access to the DICOM Standard. It downloads the official
 DocBook XML from NEMA, extracts sections, tables, the data element registry, IODs, UIDs and codes,
 indexes them in SQLite (FTS5) plus a local vector matrix, and serves hybrid search, tag and UID
