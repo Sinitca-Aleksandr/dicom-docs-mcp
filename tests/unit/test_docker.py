@@ -82,6 +82,8 @@ def test_dockerfile_installs_the_published_package_from_pypi() -> None:
     assert "ARG DICOM_DOCS_MCP_VERSION=" in text
     assert 'uv pip install --no-deps "dicom-docs-mcp==${DICOM_DOCS_MCP_VERSION}"' in text
     assert '= "${DICOM_DOCS_MCP_VERSION}"' in text, "the installed version must equal the ARG"
+    assert "for attempt in 1 2 3 4 5 6" in text, "a fresh PyPI release lags behind the CDN"
+    assert "sleep 20" in text
     assert "COPY . ." not in text
     assert "apt-get install -y --no-install-recommends git" not in text
 

@@ -18,7 +18,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 #    (tag builds pin the tag, main and PR builds pin the latest stable release)
 ARG DICOM_DOCS_MCP_VERSION=0.1.0
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install --no-deps "dicom-docs-mcp==${DICOM_DOCS_MCP_VERSION}" \
+    for attempt in 1 2 3 4 5 6; do \
+        if uv pip install --no-deps "dicom-docs-mcp==${DICOM_DOCS_MCP_VERSION}"; then break; fi; \
+        if [ "${attempt}" = 6 ]; then \
+            echo "PyPI did not serve the pinned version in time" >&2; exit 1; \
+        fi; \
+        echo "install failed (PyPI CDN lag), retrying in 20 s (attempt ${attempt})" >&2; sleep 20; \
+    done \
     && test "$(/app/.venv/bin/python -c 'import dicom_docs_mcp; print(dicom_docs_mcp.__version__)')" = "${DICOM_DOCS_MCP_VERSION}"
 
 # --- runtime -----------------------------------------------------------------------------
