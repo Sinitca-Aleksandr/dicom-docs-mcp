@@ -95,7 +95,12 @@ def _widens(job: dict[str, Any]) -> bool:
     )
 
 
-RELEASE_JOBS_ORDER: Final = (("build", "ci"), ("publish", "build"), ("github-release", "publish"))
+RELEASE_JOBS_ORDER: Final = (
+    ("build", "ci"),
+    ("publish", "build"),
+    ("docker", "publish"),
+    ("github-release", "publish"),
+)
 RELEASE_TAG_GLOBS: Final = (
     "v[0-9]+.[0-9]+.[0-9]+",
     "v[0-9]+.[0-9]+.[0-9]+rc[0-9]+",
@@ -224,24 +229,22 @@ def _mentions_secrets(value: Any) -> bool:
     return any("secrets." in item for item in _strings(value))
 
 
-def test_docker_triggers_cover_release_tags_main_pull_requests_and_dispatch() -> None:
-    """The image is built from the same tag globs as the release, plus ``main`` pushes and PRs,
-    and a manual run can rebuild a version after a failed PyPI wait."""
+def test_docker_triggers_cover_pull_requests_and_release_calls() -> None:
+    """PRs build and smoke-test the image; the release workflow calls the workflow after
+    publishing the package, so the image is never built directly from tag pushes."""
     triggers = _workflow(DOCKER_WORKFLOW)["on"]
-    assert triggers["push"]["tags"] == list(RELEASE_TAG_GLOBS)
-    assert triggers["push"]["branches"] == ["main"]
+    assert "push" not in triggers, "the image is no longer built directly from tag pushes"
     assert triggers["pull_request"] == {"branches": ["main"]}
-    dispatch = triggers["workflow_dispatch"]
-    assert dispatch["inputs"]["version"]["required"] == "false"
+    call = triggers["workflow_call"]
+    assert call["inputs"]["version"]["required"] == "true"
+    assert "secrets" not in call, "the docker-hub environment carries the credentials"
 
 
-def test_docker_publish_runs_after_build_only_on_push_or_dispatch() -> None:
+def test_docker_publish_runs_only_when_called_by_the_release() -> None:
     """Pull requests build and smoke-test the image but never publish it."""
     jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
     assert jobs["publish"]["needs"] == "build"
-    assert jobs["publish"]["if"] == (
-        "github.event_name == 'push' || github.event_name == 'workflow_dispatch'"
-    )
+    assert jobs["publish"]["if"] == "github.event_name == 'workflow_call'"
 
 
 def test_docker_publish_uses_the_docker_hub_environment() -> None:
@@ -266,8 +269,8 @@ def test_docker_secrets_are_used_only_by_the_publish_login() -> None:
     logins = [step for step in publish_steps if _mentions_secrets(step)]
     assert len(logins) == 1, f"expected exactly one step using secrets, got {len(logins)}"
     strings = _strings(logins[0])
-    assert any("secrets.DOCKERHUB_USERNAME" in item for item in strings)
     assert any("secrets.DOCKERHUB_TOKEN" in item for item in strings)
+    assert any("vars.DOCKERHUB_USERNAME" in item for item in strings)
     pushes = [step for step in publish_steps if step.get("with", {}).get("push") == "true"]
     assert len(pushes) == 1
     assert publish_steps.index(logins[0]) < publish_steps.index(pushes[0])
@@ -299,22 +302,36 @@ def test_docker_builds_both_platforms_and_pushes_a_multi_platform_manifest() -> 
     )
 
 
+def test_release_builds_the_docker_image_after_publishing() -> None:
+    """The image is built from exactly the published package: release calls the docker workflow
+    after the PyPI publish, with the tag's version. Credentials live in the docker-hub
+    environment, which the publish job of the callee declares."""
+    jobs = _workflow("release.yml")["jobs"]
+    docker_job = jobs["docker"]
+    assert docker_job["needs"] == "publish"
+    assert docker_job["uses"] == "./.github/workflows/docker.yml"
+    assert docker_job["with"] == {"version": "${{ github.ref_name }}"}
+    assert "secrets" not in docker_job
+
+
 def test_docker_checks_the_version_before_publishing() -> None:
-    """A tag build must report exactly the tag's version, or the job fails early."""
+    """A release build must report exactly the release's version, or the job fails early."""
     steps: list[dict[str, Any]] = _workflow(DOCKER_WORKFLOW)["jobs"]["build"]["steps"]
     versioned = [step for step in steps if step.get("name") == "Tag must equal the package version"]
     assert len(versioned) == 1
-    assert "github.ref_type == 'tag'" in versioned[0]["if"]
+    assert "github.event_name == 'workflow_call'" in versioned[0]["if"]
+    assert versioned[0]["env"]["VERSION"] == "${{ steps.package.outputs.version }}"
 
 
 def test_docker_build_resolves_the_version_and_publish_reuses_it() -> None:
-    """Tag builds pin the tag's version, main and PR builds pin the latest PyPI stable; publish
-    never re-resolves, so the pushed image contains the version the smoke tests ran against."""
+    """The release workflow pins the version it published; PR builds pin the latest PyPI stable;
+    publish never re-resolves, so the pushed image contains the version the smoke tests ran
+    against."""
     jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
     build_steps: list[dict[str, Any]] = jobs["build"]["steps"]
     resolvers = [step for step in build_steps if step.get("id") == "package"]
     assert len(resolvers) == 1, "build has no PyPI version resolver"
-    assert resolvers[0]["env"]["DISPATCH_VERSION"] == "${{ inputs.version }}"
+    assert resolvers[0]["env"]["RELEASE_VERSION"] == "${{ inputs.version }}"
     outputs = jobs["build"]["outputs"]
     assert outputs["version"] == "${{ steps.package.outputs.version }}"
     assert outputs["newest_stable"] == "${{ steps.package.outputs.newest_stable }}"
@@ -328,22 +345,6 @@ def test_docker_build_resolves_the_version_and_publish_reuses_it() -> None:
     build_builders = [step for step in build_steps if "build-args" in step.get("with", {})]
     assert build_builders[0]["with"]["build-args"] == (
         "DICOM_DOCS_MCP_VERSION=${{ steps.package.outputs.version }}"
-    )
-
-
-def test_docker_waits_for_the_tag_release_on_pypi() -> None:
-    """Tag builds race the release workflow publishing to PyPI; the build job waits for the
-    package, and publish starts only after build, so it never waits again."""
-    jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
-    build_steps: list[dict[str, Any]] = jobs["build"]["steps"]
-    resolvers = [step for step in build_steps if step.get("id") == "package"]
-    waits = [step for step in build_steps if step.get("name") == "Wait for the tag release on PyPI"]
-    assert len(waits) == 1, "build does not wait for the PyPI release"
-    assert waits[0]["if"] == "github.ref_type == 'tag'"
-    assert waits[0]["env"]["VERSION"] == "${{ steps.package.outputs.version }}"
-    assert build_steps.index(resolvers[0]) < build_steps.index(waits[0])
-    assert not any(
-        step.get("name") == "Wait for the tag release on PyPI" for step in jobs["publish"]["steps"]
     )
 
 

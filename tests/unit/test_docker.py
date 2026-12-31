@@ -79,8 +79,15 @@ def test_dockerignore_excludes_downloaded_data_and_local_config() -> None:
 def test_dockerfile_installs_the_published_package_from_pypi() -> None:
     """The image packages the released wheel: no source build, no git, version pinned by ARG."""
     text = _dockerfile()
-    assert "ARG DICOM_DOCS_MCP_VERSION=" in text
-    assert 'uv pip install --no-deps "dicom-docs-mcp==${DICOM_DOCS_MCP_VERSION}"' in text
+    assert "ARG DICOM_DOCS_MCP_VERSION" in text
+    assert "ARG DICOM_DOCS_MCP_VERSION=" not in text, "the ARG must not carry a default version"
+    assert "--build-arg DICOM_DOCS_MCP_VERSION=<version>" in text, (
+        "a build without the build-arg must fail with a pointed message"
+    )
+    assert 'uv pip install "dicom-docs-mcp==${DICOM_DOCS_MCP_VERSION}"' in text
+    assert "--no-deps" not in text, (
+        "the wheel's declared dependencies must be installed and checked, not assumed from the lock"
+    )
     assert '= "${DICOM_DOCS_MCP_VERSION}"' in text, "the installed version must equal the ARG"
     assert "for attempt in 1 2 3 4 5 6" in text, "a fresh PyPI release lags behind the CDN"
     assert "sleep 20" in text

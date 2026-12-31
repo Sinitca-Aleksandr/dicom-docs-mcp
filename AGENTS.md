@@ -18,8 +18,7 @@ Read the plan sections named in your brief before writing code.
 - `uv run pyright` - type check (standard mode).
 - `uv run dicom-docs-mcp --help` - CLI entry point.
 - `uv run python tools/census.py` - source census (network; regenerates `docs/source-structure-notes.md`, git-ignored).
-- `docker build -t dicom-docs-mcp:local .` - build the image (installs `dicom-docs-mcp` from PyPI;
-  pin with `--build-arg DICOM_DOCS_MCP_VERSION=<version>`).
+- `docker build -t dicom-docs-mcp:local --build-arg DICOM_DOCS_MCP_VERSION=<version> .` - build the image (installs `dicom-docs-mcp` from PyPI; the version has no default).
 
 ## Environment facts (verified in It0; regenerate the details with `tools/census.py`)
 
@@ -68,8 +67,8 @@ Read the plan sections named in your brief before writing code.
   publishes and releases (details: README "Releases", plan `1798281478812`).
 - A version number is never reused; a tag may move only before anything of that version
   reached PyPI.
-- The Docker workflow publishes `amsinitca/dicom-docs-mcp` to Docker Hub from the same tags and
-  `edge` from `main` (environment `docker-hub`).
+- The release workflow calls the Docker workflow after publishing to PyPI; it publishes
+  `amsinitca/dicom-docs-mcp` to Docker Hub from the same tags (environment `docker-hub`).
 
 ## Iteration protocol and report
 

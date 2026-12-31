@@ -1,19 +1,16 @@
 name: Docker
 
+# The image is built for releases only through the release workflow: it calls this workflow
+# (workflow_call) right after publishing the package to PyPI. Pull requests build and
+# smoke-test the image but never publish it.
 on:
-  push:
-    branches: [main]
-    tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+rc[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+[ab][0-9]+"
   pull_request:
     branches: [main]
-  workflow_dispatch:
+  workflow_call:
     inputs:
       version:
-        description: "Package version to package (empty: the newest stable release on PyPI)"
-        required: false
+        description: "Package version to build and publish (the release tag's version, with or without the leading v)"
+        required: true
         type: string
 
 permissions:
@@ -38,8 +35,8 @@ jobs:
       newest_stable: ${{ steps.package.outputs.newest_stable }}
     strategy:
       fail-fast: false
-      # Pull requests build only the platform the smoke tests run on; push and tag builds make
-      # the multi-platform manifest for both.
+      # Pull requests build only the platform the smoke tests run on; release-triggered builds
+      # make the multi-platform manifest for both.
       matrix:
         platform: ${{ fromJSON(github.event_name == 'pull_request' && '["linux/amd64"]' || '["linux/amd64", "linux/arm64"]') }}
     steps:
@@ -50,45 +47,40 @@ jobs:
       - name: Resolve the PyPI version to package
         id: package
         env:
-          DISPATCH_VERSION: ${{ inputs.version }}
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          newest="$(curl -fsSL https://pypi.org/pypi/dicom-docs-mcp/json | python3 -c 'import json, sys; releases = json.load(sys.stdin)["releases"]; stable = [item for item in releases if all(part.isdigit() for part in item.split("."))]; print(max(stable, key=lambda item: tuple(map(int, item.split(".")))) if stable else "")')"
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            version="${GITHUB_REF_NAME#v}"
-          elif [[ -n "${DISPATCH_VERSION}" ]]; then
-            version="${DISPATCH_VERSION}"
+          if [[ -n "${RELEASE_VERSION}" ]]; then
+            version="${RELEASE_VERSION#v}"
           else
-            version="${newest}"
+            version="$(curl -fsSL https://pypi.org/pypi/dicom-docs-mcp/json | python3 -c 'import json, sys; releases = json.load(sys.stdin)["releases"]; stable = [item for item in releases if all(part.isdigit() for part in item.split("."))]; print(max(stable, key=lambda item: tuple(map(int, item.split(".")))) if stable else "")')"
           fi
           if [[ -z "${version}" ]]; then
             echo "no stable dicom-docs-mcp release found on PyPI" >&2
             exit 1
           fi
-          # The version lands in the wait loop's shell below and in registry tags: accept only
-          # what a normal Python version can be.
+          # The version becomes a registry tag: accept only what a normal Python version can be.
           if [[ ! "${version}" =~ ^[0-9][0-9A-Za-z.+~-]*$ ]]; then
             echo "invalid version: ${version}" >&2
             exit 1
           fi
+          if [[ -n "${RELEASE_VERSION}" ]]; then
+            # The release workflow calls this build right after publishing, so only the JSON
+            # CDN can lag: poll briefly until PyPI lists the version.
+            for attempt in $(seq 1 10); do
+              if curl -fsSL https://pypi.org/pypi/dicom-docs-mcp/json | grep -q "\"${version}\":"; then
+                break
+              fi
+              echo "attempt ${attempt}: the PyPI JSON does not list ${version} yet, retrying in 20 s" >&2
+              if [[ "${attempt}" = 10 ]]; then
+                echo "the PyPI JSON never listed ${version}" >&2
+                exit 1
+              fi
+              sleep 20
+            done
+          fi
+          newest="$(curl -fsSL https://pypi.org/pypi/dicom-docs-mcp/json | python3 -c 'import json, sys; releases = json.load(sys.stdin)["releases"]; stable = [item for item in releases if all(part.isdigit() for part in item.split("."))]; print(max(stable, key=lambda item: tuple(map(int, item.split(".")))) if stable else "")')"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "newest_stable=${newest}" >> "$GITHUB_OUTPUT"
-
-      - name: Wait for the tag release on PyPI
-        if: github.ref_type == 'tag'
-        env:
-          VERSION: ${{ steps.package.outputs.version }}
-        run: |
-          for attempt in $(seq 1 60); do
-            code="$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/dicom-docs-mcp/${VERSION}/json")"
-            if [[ "${code}" == "200" ]]; then
-              echo "dicom-docs-mcp ${VERSION} is on PyPI"
-              exit 0
-            fi
-            echo "attempt ${attempt}: HTTP ${code}, waiting for the release workflow to publish"
-            sleep 20
-          done
-          echo "the package did not appear on PyPI within 20 minutes" >&2
-          exit 1
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -121,14 +113,16 @@ jobs:
         run: docker run --rm --entrypoint python dicom-docs-mcp:ci -c "import pathlib; p = pathlib.Path('/data'); assert not any(p.iterdir()), list(p.iterdir())"
 
       - name: Tag must equal the package version
-        if: matrix.platform == 'linux/amd64' && github.ref_type == 'tag'
+        if: matrix.platform == 'linux/amd64' && github.event_name == 'workflow_call'
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
         run: |
-          version="$(docker run --rm --entrypoint python dicom-docs-mcp:ci -c 'import dicom_docs_mcp; print(dicom_docs_mcp.__version__)')"
-          test "${version}" = "${GITHUB_REF_NAME#v}"
+          installed="$(docker run --rm --entrypoint python dicom-docs-mcp:ci -c 'import dicom_docs_mcp; print(dicom_docs_mcp.__version__)')"
+          test "${installed}" = "${VERSION}"
 
   publish:
     needs: build
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_call'
     runs-on: ubuntu-latest
     environment:
       name: docker-hub
@@ -150,27 +144,15 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           NEWEST_STABLE: ${{ needs.build.outputs.newest_stable }}
         run: |
-          case "${GITHUB_REF}" in
-            refs/tags/v*)
-              version="${VERSION}"
-              tags=("${IMAGE}:${version}")
-              if [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-                if [[ "${version}" == "${NEWEST_STABLE}" ]]; then
-                  tags+=("${IMAGE}:${version%.*}" "${IMAGE}:latest")
-                else
-                  echo "${version} is not the newest stable release (newest: ${NEWEST_STABLE:-unknown}); keeping ${IMAGE}:X.Y and ${IMAGE}:latest untouched" >&2
-                fi
-              fi
-              ;;
-            refs/heads/main)
-              version="edge"
-              tags=("${IMAGE}:edge")
-              ;;
-            *)
-              echo "unsupported ref: ${GITHUB_REF}" >&2
-              exit 1
-              ;;
-          esac
+          version="${VERSION}"
+          tags=("${IMAGE}:${version}")
+          if [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            if [[ "${version}" == "${NEWEST_STABLE}" ]]; then
+              tags+=("${IMAGE}:${version%.*}" "${IMAGE}:latest")
+            else
+              echo "${version} is not the newest stable release (newest: ${NEWEST_STABLE:-unknown}); keeping ${IMAGE}:X.Y and ${IMAGE}:latest untouched" >&2
+            fi
+          fi
           {
             echo "version=${version}"
             echo "tags<<EOF"
@@ -181,8 +163,9 @@ jobs:
       - name: Login to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          # DOCKERHUB_USERNAME may live in the environment as a variable (it is not sensitive)
-          username: ${{ secrets.DOCKERHUB_USERNAME || vars.DOCKERHUB_USERNAME }}
+          # Both live in the docker-hub environment: DOCKERHUB_TOKEN in its secrets,
+          # DOCKERHUB_USERNAME in its variables.
+          username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push

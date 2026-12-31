@@ -14,12 +14,16 @@ COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project
 
-# 2) the published wheel from PyPI: no source build and no git; the workflow pins the version
-#    (tag builds pin the tag, main and PR builds pin the latest stable release)
-ARG DICOM_DOCS_MCP_VERSION=0.1.0
+# 2) the published wheel from PyPI: no source build and no git; the version has no default —
+#    pass --build-arg DICOM_DOCS_MCP_VERSION=<version> (the workflow always pins one).
+#    uv resolves the wheel's declared requirements on top of the locked baseline
+ARG DICOM_DOCS_MCP_VERSION
 RUN --mount=type=cache,target=/root/.cache/uv \
+    if [ -z "${DICOM_DOCS_MCP_VERSION}" ]; then \
+        echo "pass --build-arg DICOM_DOCS_MCP_VERSION=<version>: the image installs the published wheel" >&2; exit 1; \
+    fi && \
     for attempt in 1 2 3 4 5 6; do \
-        if uv pip install --no-deps "dicom-docs-mcp==${DICOM_DOCS_MCP_VERSION}"; then break; fi; \
+        if uv pip install "dicom-docs-mcp==${DICOM_DOCS_MCP_VERSION}"; then break; fi; \
         if [ "${attempt}" = 6 ]; then \
             echo "PyPI did not serve the pinned version in time" >&2; exit 1; \
         fi; \
