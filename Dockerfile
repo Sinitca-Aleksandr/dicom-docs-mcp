@@ -16,18 +16,18 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # 2) the published wheel from PyPI: no source build and no git; the version has no default —
 #    pass --build-arg DICOM_DOCS_MCP_VERSION=<version> (the workflow always pins one).
-#    uv resolves the wheel's declared requirements on top of the locked baseline
+#    uv resolves the wheel's declared requirements on top of the locked baseline.
 ARG DICOM_DOCS_MCP_VERSION
 RUN --mount=type=cache,target=/root/.cache/uv \
     if [ -z "${DICOM_DOCS_MCP_VERSION}" ]; then \
         echo "pass --build-arg DICOM_DOCS_MCP_VERSION=<version>: the image installs the published wheel" >&2; exit 1; \
     fi && \
-    for attempt in 1 2 3 4 5 6; do \
-        if uv pip install "dicom-docs-mcp==${DICOM_DOCS_MCP_VERSION}"; then break; fi; \
-        if [ "${attempt}" = 6 ]; then \
+    for attempt in $(seq 1 15); do \
+        if uv pip install --refresh "dicom-docs-mcp==${DICOM_DOCS_MCP_VERSION}"; then break; fi; \
+        if [ "${attempt}" = 15 ]; then \
             echo "PyPI did not serve the pinned version in time" >&2; exit 1; \
         fi; \
-        echo "install failed (PyPI CDN lag), retrying in 20 s (attempt ${attempt})" >&2; sleep 20; \
+        echo "install failed (PyPI CDN lag), retrying in 30 s (attempt ${attempt})" >&2; sleep 30; \
     done \
     && test "$(/app/.venv/bin/python -c 'import dicom_docs_mcp; print(dicom_docs_mcp.__version__)')" = "${DICOM_DOCS_MCP_VERSION}"
 
