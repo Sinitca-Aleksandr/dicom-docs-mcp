@@ -241,10 +241,12 @@ def test_docker_triggers_cover_pull_requests_and_release_calls() -> None:
 
 
 def test_docker_publish_runs_only_when_called_by_the_release() -> None:
-    """Pull requests build and smoke-test the image but never publish it."""
+    """Pull requests build and smoke-test the image but never publish it. The gate is the call
+    input, not the event name: on a re-run GitHub reports the caller's original event, and an
+    event-name gate would wrongly skip the publish."""
     jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
     assert jobs["publish"]["needs"] == "build"
-    assert jobs["publish"]["if"] == "github.event_name == 'workflow_call'"
+    assert jobs["publish"]["if"] == "inputs.version != ''"
 
 
 def test_docker_publish_uses_the_docker_hub_environment() -> None:
@@ -319,7 +321,7 @@ def test_docker_checks_the_version_before_publishing() -> None:
     steps: list[dict[str, Any]] = _workflow(DOCKER_WORKFLOW)["jobs"]["build"]["steps"]
     versioned = [step for step in steps if step.get("name") == "Tag must equal the package version"]
     assert len(versioned) == 1
-    assert "github.event_name == 'workflow_call'" in versioned[0]["if"]
+    assert "inputs.version != ''" in versioned[0]["if"]
     assert versioned[0]["env"]["VERSION"] == "${{ steps.package.outputs.version }}"
 
 

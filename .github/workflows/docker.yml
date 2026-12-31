@@ -113,7 +113,7 @@ jobs:
         run: docker run --rm --entrypoint python dicom-docs-mcp:ci -c "import pathlib; p = pathlib.Path('/data'); assert not any(p.iterdir()), list(p.iterdir())"
 
       - name: Tag must equal the package version
-        if: matrix.platform == 'linux/amd64' && github.event_name == 'workflow_call'
+        if: matrix.platform == 'linux/amd64' && inputs.version != ''
         env:
           VERSION: ${{ steps.package.outputs.version }}
         run: |
@@ -122,7 +122,9 @@ jobs:
 
   publish:
     needs: build
-    if: github.event_name == 'workflow_call'
+    # Gate on the call input, not on the event name: on a re-run GitHub reports the caller's
+    # original event (push), which would wrongly skip the publish.
+    if: inputs.version != ''
     runs-on: ubuntu-latest
     environment:
       name: docker-hub
