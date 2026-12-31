@@ -18,7 +18,6 @@ on:
       DOCKERHUB_TOKEN:
         description: "Docker Hub access token (lives in the docker-hub environment secrets)"
         required: true
-        type: string
 
 permissions:
   contents: read

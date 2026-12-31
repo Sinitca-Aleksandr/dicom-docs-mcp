@@ -240,6 +240,21 @@ def test_docker_triggers_cover_pull_requests_and_release_calls() -> None:
     assert call["secrets"]["DOCKERHUB_TOKEN"]["required"] == "true"
 
 
+@pytest.mark.parametrize("name", WORKFLOW_NAMES)
+def test_workflow_call_secrets_declare_only_supported_keys(name: str) -> None:
+    """A secret declaration accepts only ``description`` and ``required``: GitHub rejects the
+    whole workflow file as invalid on any other key (``type`` belongs to inputs only), and the
+    run then fails at startup without ever reaching a job."""
+    on_block = _workflow(name)["on"]
+    if not isinstance(on_block, dict):
+        return
+    for trigger in on_block.values():
+        if not isinstance(trigger, dict):
+            continue
+        for secret in trigger.get("secrets", {}).values():
+            assert set(secret) <= {"description", "required"}, f"{name}: invalid secret keys"
+
+
 def test_docker_publish_runs_only_when_called_by_the_release() -> None:
     """Pull requests build and smoke-test the image but never publish it. The gate is the call
     input, not the event name: on a re-run GitHub reports the caller's original event, and an
