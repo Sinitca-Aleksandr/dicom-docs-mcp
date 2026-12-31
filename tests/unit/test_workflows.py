@@ -287,3 +287,16 @@ def test_docker_checks_the_version_before_publishing() -> None:
     versioned = [step for step in steps if step.get("name") == "Tag must equal the package version"]
     assert len(versioned) == 1
     assert "github.ref_type == 'tag'" in versioned[0]["if"]
+
+
+def test_docker_passes_the_pypi_version_into_both_builds() -> None:
+    """Tag builds pin the tag's version, main and PR builds pin the latest PyPI stable."""
+    jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
+    for name in ("build", "publish"):
+        steps: list[dict[str, Any]] = jobs[name]["steps"]
+        resolvers = [step for step in steps if step.get("id") == "package"]
+        assert len(resolvers) == 1, f"{name} has no PyPI version resolver"
+        builders = [step for step in steps if "build-args" in step.get("with", {})]
+        assert len(builders) == 1, f"{name} has no build passing build-args"
+        expected = "DICOM_DOCS_MCP_VERSION=${{ steps.package.outputs.version }}"
+        assert builders[0]["with"]["build-args"] == expected, name

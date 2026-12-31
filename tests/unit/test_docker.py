@@ -73,7 +73,17 @@ def test_dockerignore_excludes_downloaded_data_and_local_config() -> None:
     ]
     for pattern in (".cache", "dicom_standart", "docs", "dicom-docs-mcp.toml", ".venv"):
         assert pattern in patterns, f"{pattern} is not excluded"
-    assert ".git" not in patterns, "excluding .git breaks the hatch-vcs version"
+    assert ".git" in patterns, "the package comes from PyPI; git history is not needed"
+
+
+def test_dockerfile_installs_the_published_package_from_pypi() -> None:
+    """The image packages the released wheel: no source build, no git, version pinned by ARG."""
+    text = _dockerfile()
+    assert "ARG DICOM_DOCS_MCP_VERSION=" in text
+    assert 'uv pip install --no-deps "dicom-docs-mcp==${DICOM_DOCS_MCP_VERSION}"' in text
+    assert '= "${DICOM_DOCS_MCP_VERSION}"' in text, "the installed version must equal the ARG"
+    assert "COPY . ." not in text
+    assert "apt-get install -y --no-install-recommends git" not in text
 
 
 def test_container_config_loads_and_points_at_the_data_volume(tmp_path: Path) -> None:

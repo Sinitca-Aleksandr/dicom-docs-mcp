@@ -1,5 +1,5 @@
-# Build context of the Docker image. .git stays in: hatch-vcs derives the version from the tags.
-# Only ignored or generated files are excluded; a missing tracked file makes git report a dirty tree.
+# Build context of the Docker image. Only pyproject.toml, uv.lock and docker/dicom-docs-mcp.toml
+# are copied; the package itself is installed from PyPI, so nothing else from the tree is needed.
 
 # Downloaded DICOM Standard and derived data: never in an image (AGENTS.md data rule)
 .cache
@@ -12,6 +12,9 @@ dicom-docs-mcp.toml
 
 # Generated version file (hatch-vcs)
 src/dicom_docs_mcp/_version.py
+
+# Git history is not needed: the package comes from PyPI, not from the local checkout
+.git
 
 # Python
 .venv

@@ -5,23 +5,21 @@ FROM python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6
 ENV UV_PYTHON_DOWNLOADS=0 \
     UV_LINK_MODE=copy
 
-# hatch-vcs derives the version from git; the context keeps .git (see .dockerignore)
-RUN apt-get update && apt-get install -y --no-install-recommends git \
-    && rm -rf /var/lib/apt/lists/*
-
 COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /uvx /bin/
 
 WORKDIR /app
 
-# 1) dependencies only: layer stays cached while uv.lock is unchanged
+# 1) locked dependencies only: the layer stays cached while uv.lock is unchanged
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project
 
-# 2) the project, installed as a regular wheel
-COPY . .
+# 2) the published wheel from PyPI: no source build and no git; the workflow pins the version
+#    (tag builds pin the tag, main and PR builds pin the latest stable release)
+ARG DICOM_DOCS_MCP_VERSION=0.1.0
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-editable
+    uv pip install --no-deps "dicom-docs-mcp==${DICOM_DOCS_MCP_VERSION}" \
+    && test "$(/app/.venv/bin/python -c 'import dicom_docs_mcp; print(dicom_docs_mcp.__version__)')" = "${DICOM_DOCS_MCP_VERSION}"
 
 # --- runtime -----------------------------------------------------------------------------
 FROM python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
@@ -44,7 +42,7 @@ LABEL org.opencontainers.image.title="dicom-docs-mcp" \
       org.opencontainers.image.url="https://github.com/Sinitca-Aleksandr/dicom-docs-mcp#readme" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later"
 
-# build-time self-check: FTS5, native libraries, CLI
+# build-time self-check: FTS5, native libraries, CLI, installed version
 RUN python -c "import sqlite3; sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE t USING fts5(x)')" \
     && python -c "import onnxruntime, lxml.etree, fastembed, fastmcp, dicom_docs_mcp; print(dicom_docs_mcp.__version__)" \
     && dicom-docs-mcp --help > /dev/null

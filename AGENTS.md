@@ -18,7 +18,8 @@ Read the plan sections named in your brief before writing code.
 - `uv run pyright` - type check (standard mode).
 - `uv run dicom-docs-mcp --help` - CLI entry point.
 - `uv run python tools/census.py` - source census (network; regenerates `docs/source-structure-notes.md`, git-ignored).
-- `docker build -t dicom-docs-mcp:local .` - build the image (needs git tags; `.git` stays in the context).
+- `docker build -t dicom-docs-mcp:local .` - build the image (installs `dicom-docs-mcp` from PyPI;
+  pin with `--build-arg DICOM_DOCS_MCP_VERSION=<version>`).
 
 ## Environment facts (verified in It0; regenerate the details with `tools/census.py`)
 

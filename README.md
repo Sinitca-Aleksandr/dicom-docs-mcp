@@ -78,7 +78,7 @@ Or create `.mcp.json` in the project root with the same `mcpServers` structure.
 
 ## Docker
 
-The image `amsinitca/dicom-docs-mcp` is published to Docker Hub from every release tag and from every push to `main`. Tags: `X.Y.Z`, `X.Y` and `latest` (stable releases only), `X.Y.ZrcN` (pre-releases), `edge` (every push to `main`). Images are built for `linux/amd64` and `linux/arm64`; pin an explicit `X.Y.Z` tag for reproducible deployments.
+The image `amsinitca/dicom-docs-mcp` is published to Docker Hub from every release tag and from every push to `main`. Tags: `X.Y.Z`, `X.Y` and `latest` (stable releases only), `X.Y.ZrcN` (pre-releases), `edge` (the latest stable release, rebuilt on every push to `main`). Images are built for `linux/amd64` and `linux/arm64`; pin an explicit `X.Y.Z` tag for reproducible deployments. The container always runs a package published to PyPI — the image build never compiles the source tree.
 
 All data lives in the `/data` volume: the downloaded standard (`/data/dicom_standart`) and the index (`/data/.cache`). Create the volume once and reuse it. The container runs as uid/gid 1000:
 
@@ -136,13 +136,14 @@ Or the `update_documentation` MCP tool from inside a running server.
 
 ### Building locally
 
-From a clean checkout with the tags fetched (`git fetch --tags`):
+Pin the version to package with `--build-arg` (default: the version baked into the Dockerfile):
 
 ```bash
-docker build -t dicom-docs-mcp:local .
+docker build -t dicom-docs-mcp:local --build-arg DICOM_DOCS_MCP_VERSION=<version> .
 ```
 
-The version comes from git; `.dockerignore` keeps the downloaded data and the local config out of the build context.
+The package is installed from PyPI, not rebuilt from the source tree; `.dockerignore` keeps the
+downloaded data and the local config out of the build context.
 
 ## Configuration
 
