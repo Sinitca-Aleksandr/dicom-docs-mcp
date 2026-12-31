@@ -1,0 +1,22 @@
+# Example Compose deployment of the MCP server over HTTP (README "Docker" > "HTTP").
+# `latest` tracks the newest stable release; pin an explicit X.Y.Z tag for reproducible deployments.
+# Initialize the data volume once, then start the service:
+#   docker compose run --rm dicom-docs-mcp init
+#   docker compose up -d
+services:
+  dicom-docs-mcp:
+    image: amsinitca/dicom-docs-mcp:latest
+    command: ["serve", "--transport", "http"]
+    restart: unless-stopped
+    volumes:
+      - dicom-docs-mcp:/data
+    ports:
+      - "127.0.0.1:8765:8765"
+    # environment:
+    #   DICOM_DOCS_SERVER__AUTH_TOKEN: "change-me"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8765/health', timeout=5)"]
+      start_period: 20m
+
+volumes:
+  dicom-docs-mcp:

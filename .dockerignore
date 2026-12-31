@@ -1,0 +1,33 @@
+# Build context of the Docker image. .git stays in: hatch-vcs derives the version from the tags.
+# Only ignored or generated files are excluded; a missing tracked file makes git report a dirty tree.
+
+# Downloaded DICOM Standard and derived data: never in an image (AGENTS.md data rule)
+.cache
+**/.cache
+dicom_standart
+docs
+
+# Local configuration (may contain secrets)
+dicom-docs-mcp.toml
+
+# Generated version file (hatch-vcs)
+src/dicom_docs_mcp/_version.py
+
+# Python
+.venv
+**/__pycache__
+**/*.pyc
+**/*.egg-info
+build
+dist
+
+# Tool caches
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+.coverage.*
+
+# Editors
+.vscode
+.idea

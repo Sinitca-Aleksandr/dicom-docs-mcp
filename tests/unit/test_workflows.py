@@ -101,6 +101,8 @@ RELEASE_TAG_GLOBS: Final = (
     "v[0-9]+.[0-9]+.[0-9]+rc[0-9]+",
     "v[0-9]+.[0-9]+.[0-9]+[ab][0-9]+",
 )
+DOCKER_WORKFLOW: Final = "docker.yml"
+PLATFORMS: Final = ["linux/amd64", "linux/arm64"]
 
 
 @pytest.mark.parametrize("name", WORKFLOW_NAMES)
@@ -215,3 +217,73 @@ def test_every_release_job_declares_permissions_or_calls_a_workflow() -> None:
         name for name, job in jobs.items() if "uses" not in job and "permissions" not in job
     ]
     assert undeclared == []
+
+
+def _mentions_secrets(value: Any) -> bool:
+    """Return True when any string scalar of ``value`` contains ``secrets.``."""
+    return any("secrets." in item for item in _strings(value))
+
+
+def test_docker_triggers_cover_release_tags_main_and_pull_requests() -> None:
+    """The image is built from the same tag globs as the release, plus ``main`` pushes and PRs."""
+    triggers = _workflow(DOCKER_WORKFLOW)["on"]
+    assert triggers["push"]["tags"] == list(RELEASE_TAG_GLOBS)
+    assert triggers["push"]["branches"] == ["main"]
+    assert triggers["pull_request"] == {"branches": ["main"]}
+
+
+def test_docker_publish_runs_after_build_only_on_push() -> None:
+    """Pull requests build and smoke-test the image but never publish it."""
+    jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
+    assert jobs["publish"]["needs"] == "build"
+    assert jobs["publish"]["if"] == "github.event_name == 'push'"
+
+
+def test_docker_publish_uses_the_docker_hub_environment() -> None:
+    """Only ``publish`` carries the ``docker-hub`` environment; ``build`` has none."""
+    jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
+    assert jobs["publish"]["environment"]["name"] == "docker-hub"
+    assert "environment" not in jobs["build"]
+
+
+def test_docker_jobs_are_read_only() -> None:
+    """Least privilege: every job declares ``contents: read`` and nothing widens it."""
+    jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
+    for name, job in jobs.items():
+        assert job.get("permissions") == {"contents": "read"}, f"{name} is not read-only"
+
+
+def test_docker_secrets_are_used_only_by_the_publish_login() -> None:
+    """No build step sees a secret; exactly one publish step uses both, before the push."""
+    jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
+    assert not any(_mentions_secrets(step) for step in jobs["build"].get("steps", []))
+    publish_steps: list[dict[str, Any]] = jobs["publish"]["steps"]
+    logins = [step for step in publish_steps if _mentions_secrets(step)]
+    assert len(logins) == 1, f"expected exactly one step using secrets, got {len(logins)}"
+    strings = _strings(logins[0])
+    assert any("secrets.DOCKERHUB_USERNAME" in item for item in strings)
+    assert any("secrets.DOCKERHUB_TOKEN" in item for item in strings)
+    pushes = [step for step in publish_steps if step.get("with", {}).get("push") == "true"]
+    assert len(pushes) == 1
+    assert publish_steps.index(logins[0]) < publish_steps.index(pushes[0])
+
+
+def test_docker_builds_both_platforms_and_pushes_a_multi_platform_manifest() -> None:
+    """The matrix builds amd64 and arm64 separately; publish pushes one manifest for both."""
+    jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
+    assert jobs["build"]["strategy"]["matrix"]["platform"] == PLATFORMS
+    publish_steps: list[dict[str, Any]] = jobs["publish"]["steps"]
+    pushes = [step for step in publish_steps if step.get("with", {}).get("push") == "true"]
+    assert len(pushes) == 1
+    assert pushes[0]["with"]["platforms"] == "linux/amd64,linux/arm64"
+    assert not any(
+        step.get("with", {}).get("push") == "true" for step in jobs["build"].get("steps", [])
+    )
+
+
+def test_docker_checks_the_version_before_publishing() -> None:
+    """A tag build must report exactly the tag's version, or the job fails early."""
+    steps: list[dict[str, Any]] = _workflow(DOCKER_WORKFLOW)["jobs"]["build"]["steps"]
+    versioned = [step for step in steps if step.get("name") == "Tag must equal the package version"]
+    assert len(versioned) == 1
+    assert "github.ref_type == 'tag'" in versioned[0]["if"]

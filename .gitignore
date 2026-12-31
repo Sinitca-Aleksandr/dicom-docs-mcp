@@ -10,8 +10,8 @@ docs/
 # Generated version file (hatch-vcs)
 src/dicom_docs_mcp/_version.py
 
-# Local configuration (may contain secrets)
-dicom-docs-mcp.toml
+# Local configuration (may contain secrets); the container default lives in docker/ and is tracked
+/dicom-docs-mcp.toml
 
 # Python
 .venv/

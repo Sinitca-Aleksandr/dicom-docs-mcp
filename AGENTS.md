@@ -18,6 +18,7 @@ Read the plan sections named in your brief before writing code.
 - `uv run pyright` - type check (standard mode).
 - `uv run dicom-docs-mcp --help` - CLI entry point.
 - `uv run python tools/census.py` - source census (network; regenerates `docs/source-structure-notes.md`, git-ignored).
+- `docker build -t dicom-docs-mcp:local .` - build the image (needs git tags; `.git` stays in the context).
 
 ## Environment facts (verified in It0; regenerate the details with `tools/census.py`)
 
@@ -55,6 +56,8 @@ Read the plan sections named in your brief before writing code.
   stays in `.cache/census/summary.json`.
 - Downloads go only into `.cache/` (models, index, census) or `dicom_standart/` (source XML).
   Both are git-ignored; nothing under them is ever staged.
+- The Docker build context is filtered by `.dockerignore`: `.cache/`, `dicom_standart/` and
+  `dicom-docs-mcp.toml` never enter an image.
 
 ## Releases
 
@@ -64,6 +67,8 @@ Read the plan sections named in your brief before writing code.
   publishes and releases (details: README "Releases", plan `1798281478812`).
 - A version number is never reused; a tag may move only before anything of that version
   reached PyPI.
+- The Docker workflow publishes `amsinitca/dicom-docs-mcp` to Docker Hub from the same tags and
+  `edge` from `main` (environment `docker-hub`).
 
 ## Iteration protocol and report
 
