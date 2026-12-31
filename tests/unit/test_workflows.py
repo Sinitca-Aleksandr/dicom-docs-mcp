@@ -224,19 +224,24 @@ def _mentions_secrets(value: Any) -> bool:
     return any("secrets." in item for item in _strings(value))
 
 
-def test_docker_triggers_cover_release_tags_main_and_pull_requests() -> None:
-    """The image is built from the same tag globs as the release, plus ``main`` pushes and PRs."""
+def test_docker_triggers_cover_release_tags_main_pull_requests_and_dispatch() -> None:
+    """The image is built from the same tag globs as the release, plus ``main`` pushes and PRs,
+    and a manual run can rebuild a version after a failed PyPI wait."""
     triggers = _workflow(DOCKER_WORKFLOW)["on"]
     assert triggers["push"]["tags"] == list(RELEASE_TAG_GLOBS)
     assert triggers["push"]["branches"] == ["main"]
     assert triggers["pull_request"] == {"branches": ["main"]}
+    dispatch = triggers["workflow_dispatch"]
+    assert dispatch["inputs"]["version"]["required"] == "false"
 
 
-def test_docker_publish_runs_after_build_only_on_push() -> None:
+def test_docker_publish_runs_after_build_only_on_push_or_dispatch() -> None:
     """Pull requests build and smoke-test the image but never publish it."""
     jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
     assert jobs["publish"]["needs"] == "build"
-    assert jobs["publish"]["if"] == "github.event_name == 'push'"
+    assert jobs["publish"]["if"] == (
+        "github.event_name == 'push' || github.event_name == 'workflow_dispatch'"
+    )
 
 
 def test_docker_publish_uses_the_docker_hub_environment() -> None:
@@ -268,10 +273,23 @@ def test_docker_secrets_are_used_only_by_the_publish_login() -> None:
     assert publish_steps.index(logins[0]) < publish_steps.index(pushes[0])
 
 
+def test_docker_serializes_tag_publishes_and_never_cancels_a_tag_run() -> None:
+    """Two tags must not race the floating tags: tag runs share one concurrency group and are
+    never canceled; branch and PR runs keep their per-ref groups."""
+    concurrency = _workflow(DOCKER_WORKFLOW)["concurrency"]
+    assert "ref_type == 'tag'" in concurrency["group"]
+    assert "'docker-tags'" in concurrency["group"]
+    assert concurrency["cancel-in-progress"] == "${{ github.ref_type != 'tag' }}"
+
+
 def test_docker_builds_both_platforms_and_pushes_a_multi_platform_manifest() -> None:
-    """The matrix builds amd64 and arm64 separately; publish pushes one manifest for both."""
+    """Push and tag builds cover both platforms; PR builds only the amd64 the smoke tests run on.
+    Publish pushes one manifest for both."""
     jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
-    assert jobs["build"]["strategy"]["matrix"]["platform"] == PLATFORMS
+    matrix = jobs["build"]["strategy"]["matrix"]["platform"]
+    for platform in PLATFORMS:
+        assert platform in matrix, f"{platform} is not in the build matrix"
+    assert "pull_request" in matrix, "the matrix does not narrow PR builds"
     publish_steps: list[dict[str, Any]] = jobs["publish"]["steps"]
     pushes = [step for step in publish_steps if step.get("with", {}).get("push") == "true"]
     assert len(pushes) == 1
@@ -289,26 +307,55 @@ def test_docker_checks_the_version_before_publishing() -> None:
     assert "github.ref_type == 'tag'" in versioned[0]["if"]
 
 
-def test_docker_passes_the_pypi_version_into_both_builds() -> None:
-    """Tag builds pin the tag's version, main and PR builds pin the latest PyPI stable."""
+def test_docker_build_resolves_the_version_and_publish_reuses_it() -> None:
+    """Tag builds pin the tag's version, main and PR builds pin the latest PyPI stable; publish
+    never re-resolves, so the pushed image contains the version the smoke tests ran against."""
     jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
-    for name in ("build", "publish"):
-        steps: list[dict[str, Any]] = jobs[name]["steps"]
-        resolvers = [step for step in steps if step.get("id") == "package"]
-        assert len(resolvers) == 1, f"{name} has no PyPI version resolver"
-        builders = [step for step in steps if "build-args" in step.get("with", {})]
-        assert len(builders) == 1, f"{name} has no build passing build-args"
-        expected = "DICOM_DOCS_MCP_VERSION=${{ steps.package.outputs.version }}"
-        assert builders[0]["with"]["build-args"] == expected, name
+    build_steps: list[dict[str, Any]] = jobs["build"]["steps"]
+    resolvers = [step for step in build_steps if step.get("id") == "package"]
+    assert len(resolvers) == 1, "build has no PyPI version resolver"
+    assert resolvers[0]["env"]["DISPATCH_VERSION"] == "${{ inputs.version }}"
+    outputs = jobs["build"]["outputs"]
+    assert outputs["version"] == "${{ steps.package.outputs.version }}"
+    assert outputs["newest_stable"] == "${{ steps.package.outputs.newest_stable }}"
+    publish_steps: list[dict[str, Any]] = jobs["publish"]["steps"]
+    assert not any(step.get("id") == "package" for step in publish_steps)
+    builders = [step for step in publish_steps if "build-args" in step.get("with", {})]
+    assert len(builders) == 1, "publish has no build passing build-args"
+    assert builders[0]["with"]["build-args"] == (
+        "DICOM_DOCS_MCP_VERSION=${{ needs.build.outputs.version }}"
+    )
+    build_builders = [step for step in build_steps if "build-args" in step.get("with", {})]
+    assert build_builders[0]["with"]["build-args"] == (
+        "DICOM_DOCS_MCP_VERSION=${{ steps.package.outputs.version }}"
+    )
 
 
 def test_docker_waits_for_the_tag_release_on_pypi() -> None:
-    """Tag builds race the release workflow publishing to PyPI; both jobs wait for the package."""
+    """Tag builds race the release workflow publishing to PyPI; the build job waits for the
+    package, and publish starts only after build, so it never waits again."""
     jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
-    for name in ("build", "publish"):
-        steps: list[dict[str, Any]] = jobs[name]["steps"]
-        resolvers = [step for step in steps if step.get("id") == "package"]
-        waits = [step for step in steps if step.get("name") == "Wait for the tag release on PyPI"]
-        assert len(waits) == 1, f"{name} does not wait for the PyPI release"
-        assert waits[0]["if"] == "github.ref_type == 'tag'", f"{name} waits on non-tag refs too"
-        assert steps.index(resolvers[0]) < steps.index(waits[0]), f"{name} waits before resolving"
+    build_steps: list[dict[str, Any]] = jobs["build"]["steps"]
+    resolvers = [step for step in build_steps if step.get("id") == "package"]
+    waits = [step for step in build_steps if step.get("name") == "Wait for the tag release on PyPI"]
+    assert len(waits) == 1, "build does not wait for the PyPI release"
+    assert waits[0]["if"] == "github.ref_type == 'tag'"
+    assert waits[0]["env"]["VERSION"] == "${{ steps.package.outputs.version }}"
+    assert build_steps.index(resolvers[0]) < build_steps.index(waits[0])
+    assert not any(
+        step.get("name") == "Wait for the tag release on PyPI" for step in jobs["publish"]["steps"]
+    )
+
+
+def test_docker_never_moves_the_floating_tags_backwards() -> None:
+    """``X.Y`` and ``latest`` are added only when the tag equals the newest stable PyPI release,
+    so a re-run of an older tag keeps them untouched."""
+    steps: list[dict[str, Any]] = _workflow(DOCKER_WORKFLOW)["jobs"]["publish"]["steps"]
+    meta = [step for step in steps if step.get("id") == "meta"]
+    assert len(meta) == 1, "publish has no tag-derivation step"
+    assert meta[0]["env"]["VERSION"] == "${{ needs.build.outputs.version }}"
+    assert meta[0]["env"]["NEWEST_STABLE"] == "${{ needs.build.outputs.newest_stable }}"
+    script = meta[0]["run"]
+    assert 'tags+=("${IMAGE}:${version%.*}" "${IMAGE}:latest")' in script
+    guard = script.index('"${version}" == "${NEWEST_STABLE}"')
+    assert guard < script.index("IMAGE}:latest"), "floating tags are not behind the newest check"

@@ -78,7 +78,7 @@ Or create `.mcp.json` in the project root with the same `mcpServers` structure.
 
 ## Docker
 
-The image `amsinitca/dicom-docs-mcp` is published to Docker Hub from every release tag and from every push to `main`. Tags: `X.Y.Z`, `X.Y` and `latest` (stable releases only), `X.Y.ZrcN` (pre-releases), `edge` (the latest stable release, rebuilt on every push to `main`). Images are built for `linux/amd64` and `linux/arm64`; pin an explicit `X.Y.Z` tag for reproducible deployments. The container always runs a package published to PyPI — the image build never compiles the source tree.
+The image `amsinitca/dicom-docs-mcp` is published to Docker Hub from every release tag and from every push to `main`. Tags: `X.Y.Z`, `X.Y` and `latest` (stable releases; `X.Y` and `latest` move only for the newest stable release), `X.Y.Z(rc|a|b)N` (pre-releases), `edge` (the latest stable release, rebuilt on every push to `main`). Images are built for `linux/amd64` and `linux/arm64`; pin an explicit `X.Y.Z` tag for reproducible deployments. The container always runs a package published to PyPI — the image build never compiles the source tree.
 
 All data lives in the `/data` volume: the downloaded standard (`/data/dicom_standart`) and the index (`/data/.cache`). Create the volume once and reuse it. The container runs as uid/gid 1000:
 
@@ -133,6 +133,8 @@ docker run --rm -v dicom-docs-mcp:/data amsinitca/dicom-docs-mcp:latest update
 ```
 
 Or the `update_documentation` MCP tool from inside a running server.
+
+Run at most one build per volume at a time: the build locks are per-process.
 
 ### Building locally
 
@@ -202,7 +204,7 @@ Maintainers cut releases from CI on the working branch `init-repo`:
 3. The release workflow runs CI, builds, checks that the tag equals the package version, guards the archives against downloaded standard data, smoke-tests them, publishes to PyPI through trusted publishing, and creates the GitHub release (a pre-release when the version has an `rc`/`a`/`b` suffix).
 4. A version number is never reused: on any upload problem, fix forward with a new number.
 
-The Docker workflow publishes the image `amsinitca/dicom-docs-mcp` to Docker Hub from the same tags, plus `edge` from every push to `main` (through the `docker-hub` environment); see [Docker](#docker).
+The Docker workflow publishes the image `amsinitca/dicom-docs-mcp` to Docker Hub from the same tags, plus `edge` from every push to `main` (through the `docker-hub` environment); see [Docker](#docker). It waits up to 20 minutes for the release to reach PyPI; if that wait times out, re-run the failed workflow from the Actions tab once the release is out. The floating `X.Y` and `latest` tags never move backwards. A manual `Run workflow` with an explicit version rebuilds `edge` without a tag.
 
 ## Troubleshooting
 
