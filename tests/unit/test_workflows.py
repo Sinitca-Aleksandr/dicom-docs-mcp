@@ -300,3 +300,15 @@ def test_docker_passes_the_pypi_version_into_both_builds() -> None:
         assert len(builders) == 1, f"{name} has no build passing build-args"
         expected = "DICOM_DOCS_MCP_VERSION=${{ steps.package.outputs.version }}"
         assert builders[0]["with"]["build-args"] == expected, name
+
+
+def test_docker_waits_for_the_tag_release_on_pypi() -> None:
+    """Tag builds race the release workflow publishing to PyPI; both jobs wait for the package."""
+    jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
+    for name in ("build", "publish"):
+        steps: list[dict[str, Any]] = jobs[name]["steps"]
+        resolvers = [step for step in steps if step.get("id") == "package"]
+        waits = [step for step in steps if step.get("name") == "Wait for the tag release on PyPI"]
+        assert len(waits) == 1, f"{name} does not wait for the PyPI release"
+        assert waits[0]["if"] == "github.ref_type == 'tag'", f"{name} waits on non-tag refs too"
+        assert steps.index(resolvers[0]) < steps.index(waits[0]), f"{name} waits before resolving"

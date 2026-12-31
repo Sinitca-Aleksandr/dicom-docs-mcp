@@ -48,6 +48,21 @@ jobs:
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
+      - name: Wait for the tag release on PyPI
+        if: github.ref_type == 'tag'
+        run: |
+          for attempt in $(seq 1 60); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/dicom-docs-mcp/${{ steps.package.outputs.version }}/json")"
+            if [[ "${code}" == "200" ]]; then
+              echo "dicom-docs-mcp ${{ steps.package.outputs.version }} is on PyPI"
+              exit 0
+            fi
+            echo "attempt ${attempt}: HTTP ${code}, waiting for the release workflow to publish"
+            sleep 20
+          done
+          echo "the package did not appear on PyPI within 20 minutes" >&2
+          exit 1
+
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -110,6 +125,21 @@ jobs:
             exit 1
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the tag release on PyPI
+        if: github.ref_type == 'tag'
+        run: |
+          for attempt in $(seq 1 60); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/dicom-docs-mcp/${{ steps.package.outputs.version }}/json")"
+            if [[ "${code}" == "200" ]]; then
+              echo "dicom-docs-mcp ${{ steps.package.outputs.version }} is on PyPI"
+              exit 0
+            fi
+            echo "attempt ${attempt}: HTTP ${code}, waiting for the release workflow to publish"
+            sleep 20
+          done
+          echo "the package did not appear on PyPI within 20 minutes" >&2
+          exit 1
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
