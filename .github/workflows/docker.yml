@@ -12,6 +12,13 @@ on:
         description: "Package version to build and publish (the release tag's version, with or without the leading v)"
         required: true
         type: string
+    secrets:
+      # An environment secret must be passed by the caller even though it only exists in the
+      # docker-hub environment: unpassed secrets silently resolve to an empty string.
+      DOCKERHUB_TOKEN:
+        description: "Docker Hub access token (lives in the docker-hub environment secrets)"
+        required: true
+        type: string
 
 permissions:
   contents: read

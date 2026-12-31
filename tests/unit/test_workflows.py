@@ -237,7 +237,7 @@ def test_docker_triggers_cover_pull_requests_and_release_calls() -> None:
     assert triggers["pull_request"] == {"branches": ["main"]}
     call = triggers["workflow_call"]
     assert call["inputs"]["version"]["required"] == "true"
-    assert "secrets" not in call, "the docker-hub environment carries the credentials"
+    assert call["secrets"]["DOCKERHUB_TOKEN"]["required"] == "true"
 
 
 def test_docker_publish_runs_only_when_called_by_the_release() -> None:
@@ -306,14 +306,15 @@ def test_docker_builds_both_platforms_and_pushes_a_multi_platform_manifest() -> 
 
 def test_release_builds_the_docker_image_after_publishing() -> None:
     """The image is built from exactly the published package: release calls the docker workflow
-    after the PyPI publish, with the tag's version. Credentials live in the docker-hub
-    environment, which the publish job of the callee declares."""
+    after the PyPI publish, with the tag's version. The Docker Hub token lives in the docker-hub
+    environment and must still be passed to the call by name, or it resolves to an empty
+    string."""
     jobs = _workflow("release.yml")["jobs"]
     docker_job = jobs["docker"]
     assert docker_job["needs"] == "publish"
     assert docker_job["uses"] == "./.github/workflows/docker.yml"
     assert docker_job["with"] == {"version": "${{ github.ref_name }}"}
-    assert "secrets" not in docker_job
+    assert docker_job["secrets"] == {"DOCKERHUB_TOKEN": "${{ secrets.DOCKERHUB_TOKEN }}"}
 
 
 def test_docker_checks_the_version_before_publishing() -> None:

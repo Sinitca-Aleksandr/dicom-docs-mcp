@@ -98,6 +98,10 @@ jobs:
     uses: ./.github/workflows/docker.yml
     with:
       version: ${{ github.ref_name }}
+    secrets:
+      # The callee's publish job declares the docker-hub environment; the environment's value
+      # takes precedence over any repository- or organization-level secret of the same name.
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
   github-release:
     needs: publish
