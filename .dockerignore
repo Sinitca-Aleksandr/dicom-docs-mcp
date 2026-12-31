@@ -1,0 +1,36 @@
+# Build context of the Docker image. Only pyproject.toml, uv.lock and docker/dicom-docs-mcp.toml
+# are copied; the package itself is installed from PyPI, so nothing else from the tree is needed.
+
+# Downloaded DICOM Standard and derived data: never in an image (AGENTS.md data rule)
+.cache
+**/.cache
+dicom_standart
+docs
+
+# Local configuration (may contain secrets)
+dicom-docs-mcp.toml
+
+# Generated version file (hatch-vcs)
+src/dicom_docs_mcp/_version.py
+
+# Git history is not needed: the package comes from PyPI, not from the local checkout
+.git
+
+# Python
+.venv
+**/__pycache__
+**/*.pyc
+**/*.egg-info
+build
+dist
+
+# Tool caches
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.coverage
+.coverage.*
+
+# Editors
+.vscode
+.idea

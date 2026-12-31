@@ -95,12 +95,19 @@ def _widens(job: dict[str, Any]) -> bool:
     )
 
 
-RELEASE_JOBS_ORDER: Final = (("build", "ci"), ("publish", "build"), ("github-release", "publish"))
+RELEASE_JOBS_ORDER: Final = (
+    ("build", "ci"),
+    ("publish", "build"),
+    ("docker", "publish"),
+    ("github-release", "publish"),
+)
 RELEASE_TAG_GLOBS: Final = (
     "v[0-9]+.[0-9]+.[0-9]+",
     "v[0-9]+.[0-9]+.[0-9]+rc[0-9]+",
     "v[0-9]+.[0-9]+.[0-9]+[ab][0-9]+",
 )
+DOCKER_WORKFLOW: Final = "docker.yml"
+PLATFORMS: Final = ["linux/amd64", "linux/arm64"]
 
 
 @pytest.mark.parametrize("name", WORKFLOW_NAMES)
@@ -215,3 +222,159 @@ def test_every_release_job_declares_permissions_or_calls_a_workflow() -> None:
         name for name, job in jobs.items() if "uses" not in job and "permissions" not in job
     ]
     assert undeclared == []
+
+
+def _mentions_secrets(value: Any) -> bool:
+    """Return True when any string scalar of ``value`` contains ``secrets.``."""
+    return any("secrets." in item for item in _strings(value))
+
+
+def test_docker_triggers_cover_pull_requests_and_release_calls() -> None:
+    """PRs build and smoke-test the image; the release workflow calls the workflow after
+    publishing the package, so the image is never built directly from tag pushes."""
+    triggers = _workflow(DOCKER_WORKFLOW)["on"]
+    assert "push" not in triggers, "the image is no longer built directly from tag pushes"
+    assert triggers["pull_request"] == {"branches": ["main"]}
+    call = triggers["workflow_call"]
+    assert call["inputs"]["version"]["required"] == "true"
+    assert call["secrets"]["DOCKERHUB_TOKEN"]["required"] == "true"
+
+
+@pytest.mark.parametrize("name", WORKFLOW_NAMES)
+def test_workflow_call_secrets_declare_only_supported_keys(name: str) -> None:
+    """A secret declaration accepts only ``description`` and ``required``: GitHub rejects the
+    whole workflow file as invalid on any other key (``type`` belongs to inputs only), and the
+    run then fails at startup without ever reaching a job."""
+    on_block = _workflow(name)["on"]
+    if not isinstance(on_block, dict):
+        return
+    for trigger in on_block.values():
+        if not isinstance(trigger, dict):
+            continue
+        for secret in trigger.get("secrets", {}).values():
+            assert set(secret) <= {"description", "required"}, f"{name}: invalid secret keys"
+
+
+def test_docker_publish_runs_only_when_called_by_the_release() -> None:
+    """Pull requests build and smoke-test the image but never publish it. The gate is the call
+    input, not the event name: on a re-run GitHub reports the caller's original event, and an
+    event-name gate would wrongly skip the publish."""
+    jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
+    assert jobs["publish"]["needs"] == "build"
+    assert jobs["publish"]["if"] == "inputs.version != ''"
+
+
+def test_docker_publish_uses_the_docker_hub_environment() -> None:
+    """Only ``publish`` carries the ``docker-hub`` environment; ``build`` has none."""
+    jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
+    assert jobs["publish"]["environment"]["name"] == "docker-hub"
+    assert "environment" not in jobs["build"]
+
+
+def test_docker_jobs_are_read_only() -> None:
+    """Least privilege: every job declares ``contents: read`` and nothing widens it."""
+    jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
+    for name, job in jobs.items():
+        assert job.get("permissions") == {"contents": "read"}, f"{name} is not read-only"
+
+
+def test_docker_secrets_are_used_only_by_the_publish_login() -> None:
+    """No build step sees a secret; exactly one publish step uses both, before the push."""
+    jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
+    assert not any(_mentions_secrets(step) for step in jobs["build"].get("steps", []))
+    publish_steps: list[dict[str, Any]] = jobs["publish"]["steps"]
+    logins = [step for step in publish_steps if _mentions_secrets(step)]
+    assert len(logins) == 1, f"expected exactly one step using secrets, got {len(logins)}"
+    strings = _strings(logins[0])
+    assert any("secrets.DOCKERHUB_TOKEN" in item for item in strings)
+    assert any("vars.DOCKERHUB_USERNAME" in item for item in strings)
+    pushes = [step for step in publish_steps if step.get("with", {}).get("push") == "true"]
+    assert len(pushes) == 1
+    assert publish_steps.index(logins[0]) < publish_steps.index(pushes[0])
+
+
+def test_docker_serializes_tag_publishes_and_never_cancels_a_tag_run() -> None:
+    """Two tags must not race the floating tags: tag runs share one concurrency group and are
+    never canceled; branch and PR runs keep their per-ref groups."""
+    concurrency = _workflow(DOCKER_WORKFLOW)["concurrency"]
+    assert "ref_type == 'tag'" in concurrency["group"]
+    assert "'docker-tags'" in concurrency["group"]
+    assert concurrency["cancel-in-progress"] == "${{ github.ref_type != 'tag' }}"
+
+
+def test_docker_builds_both_platforms_and_pushes_a_multi_platform_manifest() -> None:
+    """Push and tag builds cover both platforms; PR builds only the amd64 the smoke tests run on.
+    Publish pushes one manifest for both."""
+    jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
+    matrix = jobs["build"]["strategy"]["matrix"]["platform"]
+    for platform in PLATFORMS:
+        assert platform in matrix, f"{platform} is not in the build matrix"
+    assert "pull_request" in matrix, "the matrix does not narrow PR builds"
+    publish_steps: list[dict[str, Any]] = jobs["publish"]["steps"]
+    pushes = [step for step in publish_steps if step.get("with", {}).get("push") == "true"]
+    assert len(pushes) == 1
+    assert pushes[0]["with"]["platforms"] == "linux/amd64,linux/arm64"
+    assert not any(
+        step.get("with", {}).get("push") == "true" for step in jobs["build"].get("steps", [])
+    )
+
+
+def test_release_builds_the_docker_image_after_publishing() -> None:
+    """The image is built from exactly the published package: release calls the docker workflow
+    after the PyPI publish, with the tag's version. The Docker Hub token lives in the docker-hub
+    environment and must still be passed to the call by name, or it resolves to an empty
+    string."""
+    jobs = _workflow("release.yml")["jobs"]
+    docker_job = jobs["docker"]
+    assert docker_job["needs"] == "publish"
+    assert docker_job["uses"] == "./.github/workflows/docker.yml"
+    assert docker_job["with"] == {"version": "${{ github.ref_name }}"}
+    assert docker_job["secrets"] == {"DOCKERHUB_TOKEN": "${{ secrets.DOCKERHUB_TOKEN }}"}
+
+
+def test_docker_checks_the_version_before_publishing() -> None:
+    """A release build must report exactly the release's version, or the job fails early."""
+    steps: list[dict[str, Any]] = _workflow(DOCKER_WORKFLOW)["jobs"]["build"]["steps"]
+    versioned = [step for step in steps if step.get("name") == "Tag must equal the package version"]
+    assert len(versioned) == 1
+    assert "inputs.version != ''" in versioned[0]["if"]
+    assert versioned[0]["env"]["VERSION"] == "${{ steps.package.outputs.version }}"
+
+
+def test_docker_build_resolves_the_version_and_publish_reuses_it() -> None:
+    """The release workflow pins the version it published; PR builds pin the latest PyPI stable;
+    publish never re-resolves, so the pushed image contains the version the smoke tests ran
+    against."""
+    jobs = _workflow(DOCKER_WORKFLOW)["jobs"]
+    build_steps: list[dict[str, Any]] = jobs["build"]["steps"]
+    resolvers = [step for step in build_steps if step.get("id") == "package"]
+    assert len(resolvers) == 1, "build has no PyPI version resolver"
+    assert resolvers[0]["env"]["RELEASE_VERSION"] == "${{ inputs.version }}"
+    outputs = jobs["build"]["outputs"]
+    assert outputs["version"] == "${{ steps.package.outputs.version }}"
+    assert outputs["newest_stable"] == "${{ steps.package.outputs.newest_stable }}"
+    publish_steps: list[dict[str, Any]] = jobs["publish"]["steps"]
+    assert not any(step.get("id") == "package" for step in publish_steps)
+    builders = [step for step in publish_steps if "build-args" in step.get("with", {})]
+    assert len(builders) == 1, "publish has no build passing build-args"
+    assert builders[0]["with"]["build-args"] == (
+        "DICOM_DOCS_MCP_VERSION=${{ needs.build.outputs.version }}"
+    )
+    build_builders = [step for step in build_steps if "build-args" in step.get("with", {})]
+    assert build_builders[0]["with"]["build-args"] == (
+        "DICOM_DOCS_MCP_VERSION=${{ steps.package.outputs.version }}"
+    )
+
+
+def test_docker_never_moves_the_floating_tags_backwards() -> None:
+    """``X.Y`` and ``latest`` are added only when the tag equals the newest stable PyPI release,
+    so a re-run of an older tag keeps them untouched."""
+    steps: list[dict[str, Any]] = _workflow(DOCKER_WORKFLOW)["jobs"]["publish"]["steps"]
+    meta = [step for step in steps if step.get("id") == "meta"]
+    assert len(meta) == 1, "publish has no tag-derivation step"
+    assert meta[0]["env"]["VERSION"] == "${{ needs.build.outputs.version }}"
+    assert meta[0]["env"]["NEWEST_STABLE"] == "${{ needs.build.outputs.newest_stable }}"
+    script = meta[0]["run"]
+    assert 'tags+=("${IMAGE}:${version%.*}" "${IMAGE}:latest")' in script
+    guard = script.index('"${version}" == "${NEWEST_STABLE}"')
+    assert guard < script.index("IMAGE}:latest"), "floating tags are not behind the newest check"

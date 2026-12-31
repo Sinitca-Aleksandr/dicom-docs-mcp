@@ -1,0 +1,192 @@
+name: Docker
+
+# The image is built for releases only through the release workflow: it calls this workflow
+# (workflow_call) right after publishing the package to PyPI. Pull requests build and
+# smoke-test the image but never publish it.
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+    inputs:
+      version:
+        description: "Package version to build and publish (the release tag's version, with or without the leading v)"
+        required: true
+        type: string
+    secrets:
+      # An environment secret must be passed by the caller even though it only exists in the
+      # docker-hub environment: unpassed secrets silently resolve to an empty string.
+      DOCKERHUB_TOKEN:
+        description: "Docker Hub access token (lives in the docker-hub environment secrets)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # Tag publishes share one group: two tags must never race the floating X.Y/latest tags, and a
+  # tag run is never canceled. Branch and pull-request runs keep per-ref groups.
+  group: ${{ github.ref_type == 'tag' && 'docker-tags' || format('docker-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  IMAGE: amsinitca/dicom-docs-mcp
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      newest_stable: ${{ steps.package.outputs.newest_stable }}
+    strategy:
+      fail-fast: false
+      # Pull requests build only the platform the smoke tests run on; release-triggered builds
+      # make the multi-platform manifest for both.
+      matrix:
+        platform: ${{ fromJSON(github.event_name == 'pull_request' && '["linux/amd64"]' || '["linux/amd64", "linux/arm64"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the PyPI version to package
+        id: package
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ -n "${RELEASE_VERSION}" ]]; then
+            version="${RELEASE_VERSION#v}"
+          else
+            version="$(curl -fsSL https://pypi.org/pypi/dicom-docs-mcp/json | python3 -c 'import json, sys; releases = json.load(sys.stdin)["releases"]; stable = [item for item in releases if all(part.isdigit() for part in item.split("."))]; print(max(stable, key=lambda item: tuple(map(int, item.split(".")))) if stable else "")')"
+          fi
+          if [[ -z "${version}" ]]; then
+            echo "no stable dicom-docs-mcp release found on PyPI" >&2
+            exit 1
+          fi
+          # The version becomes a registry tag: accept only what a normal Python version can be.
+          if [[ ! "${version}" =~ ^[0-9][0-9A-Za-z.+~-]*$ ]]; then
+            echo "invalid version: ${version}" >&2
+            exit 1
+          fi
+          if [[ -n "${RELEASE_VERSION}" ]]; then
+            # The release workflow calls this build right after publishing, so only the JSON
+            # CDN can lag: poll briefly until PyPI lists the version.
+            for attempt in $(seq 1 10); do
+              if curl -fsSL https://pypi.org/pypi/dicom-docs-mcp/json | grep -q "\"${version}\":"; then
+                break
+              fi
+              echo "attempt ${attempt}: the PyPI JSON does not list ${version} yet, retrying in 20 s" >&2
+              if [[ "${attempt}" = 10 ]]; then
+                echo "the PyPI JSON never listed ${version}" >&2
+                exit 1
+              fi
+              sleep 20
+            done
+          fi
+          newest="$(curl -fsSL https://pypi.org/pypi/dicom-docs-mcp/json | python3 -c 'import json, sys; releases = json.load(sys.stdin)["releases"]; stable = [item for item in releases if all(part.isdigit() for part in item.split("."))]; print(max(stable, key=lambda item: tuple(map(int, item.split(".")))) if stable else "")')"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "newest_stable=${newest}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          load: ${{ matrix.platform == 'linux/amd64' }}   # only amd64 is smoke-tested below
+          tags: dicom-docs-mcp:ci
+          build-args: DICOM_DOCS_MCP_VERSION=${{ steps.package.outputs.version }}
+          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+
+      - name: Smoke test (CLI, FTS5, native libraries)
+        if: matrix.platform == 'linux/amd64'
+        run: |
+          docker run --rm dicom-docs-mcp:ci --help
+          docker run --rm --entrypoint python dicom-docs-mcp:ci -c "import sqlite3; sqlite3.connect(':memory:').execute('CREATE VIRTUAL TABLE t USING fts5(x)'); import onnxruntime, lxml.etree, fastembed, fastmcp"
+
+      - name: Smoke test (container defaults)
+        if: matrix.platform == 'linux/amd64'
+        run: |
+          docker run --rm dicom-docs-mcp:ci status --json | grep -q '"status": "missing"'
+          docker run --rm --entrypoint python dicom-docs-mcp:ci -c "import os; os.makedirs('/data/.cache', exist_ok=True); open('/data/.cache/.w', 'w').close()"
+
+      - name: Image must not contain downloaded standard data
+        if: matrix.platform == 'linux/amd64'
+        run: docker run --rm --entrypoint python dicom-docs-mcp:ci -c "import pathlib; p = pathlib.Path('/data'); assert not any(p.iterdir()), list(p.iterdir())"
+
+      - name: Tag must equal the package version
+        if: matrix.platform == 'linux/amd64' && inputs.version != ''
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          installed="$(docker run --rm --entrypoint python dicom-docs-mcp:ci -c 'import dicom_docs_mcp; print(dicom_docs_mcp.__version__)')"
+          test "${installed}" = "${VERSION}"
+
+  publish:
+    needs: build
+    # Gate on the call input, not on the event name: on a re-run GitHub reports the caller's
+    # original event (push), which would wrongly skip the publish.
+    if: inputs.version != ''
+    runs-on: ubuntu-latest
+    environment:
+      name: docker-hub
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # The version comes from the build job.
+      - name: Derive tags
+        id: meta
+        shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          NEWEST_STABLE: ${{ needs.build.outputs.newest_stable }}
+        run: |
+          version="${VERSION}"
+          tags=("${IMAGE}:${version}")
+          if [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            if [[ "${version}" == "${NEWEST_STABLE}" ]]; then
+              tags+=("${IMAGE}:${version%.*}" "${IMAGE}:latest")
+            else
+              echo "${version} is not the newest stable release (newest: ${NEWEST_STABLE:-unknown}); keeping ${IMAGE}:X.Y and ${IMAGE}:latest untouched" >&2
+            fi
+          fi
+          {
+            echo "version=${version}"
+            echo "tags<<EOF"
+            printf '%s\n' "${tags[@]}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          # Both live in the docker-hub environment: DOCKERHUB_TOKEN in its secrets,
+          # DOCKERHUB_USERNAME in its variables.
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: DICOM_DOCS_MCP_VERSION=${{ needs.build.outputs.version }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: |
+            type=gha,scope=linux/amd64
+            type=gha,scope=linux/arm64

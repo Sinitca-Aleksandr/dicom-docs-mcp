@@ -1,0 +1,13 @@
+# Defaults inside the container (README "Docker"). Environment variables DICOM_DOCS_<SECTION>__<KEY>,
+# --config and the CLI flags override them; only the keys that differ from the built-in defaults are set.
+[source]
+xml_dir = "/data/dicom_standart"
+
+[storage]
+cache_dir = "/data/.cache"
+
+[embedding.local]
+cache_dir = "/data/.cache/models"
+
+[server]
+host = "0.0.0.0"
